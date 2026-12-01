@@ -10,7 +10,7 @@ async (page) => {
       delete window.ScrollTimeline
     });
   }
-  await p.goto('http://localhost:5173/');
+  await p.goto('http://localhost:5173/?story=true');
   await p.waitForTimeout(1200);
   out.nativeTimeline = await p.evaluate(() => ({ view: 'ViewTimeline' in window, scroll: 'ScrollTimeline' in window }));
 

@@ -9,6 +9,9 @@ Start the dev server first:
 
     npm run dev        # http://localhost:5173
 
+The scroll story now lives at `/?story=true` (the Pit Wall took over `/`), so every
+script navigates there.
+
 ## verify3.js
 
 The main verification pass. Sweeps all 8 combinations of:

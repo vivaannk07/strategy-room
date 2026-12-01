@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Strategy Room — pit wall, phone</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Titillium+Web:wght@400;600;700&amp;family=JetBrains+Mono:wght@400;500;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0A0B0D}
+a{color:#ECEEF1}a:hover{color:#fff}
+.mono{font-family:'JetBrains Mono',ui-monospace,monospace;font-variant-numeric:tabular-nums}
+.lbl{font-family:'JetBrains Mono',monospace;font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:#9AA0A8}
+</style>
+</helmet>
+<div style="width:390px;height:844px;box-sizing:border-box;background:#0A0B0D;color:#ECEEF1;font-family:'Titillium Web',system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden">
+
+<header style="display:flex;align-items:center;gap:10px;padding:14px 16px 10px;border-bottom:1px solid #22262D;background:#0D0F12">
+<div style="width:5px;height:22px;background:#FF3B30;transform:skewX(-14deg)"></div>
+<div style="font-weight:700;font-size:16px;letter-spacing:.06em;flex:1">STRATEGY ROOM</div>
+<button type="button" style="min-height:44px;padding:0 14px;background:#FF3B30;border:0;color:#0A0B0D;font-family:'JetBrains Mono',monospace;font-weight:700;font-size:12px">RUN ▸</button>
+</header>
+
+<div class="mono" style="padding:8px 16px;font-size:11px;color:#C9CDD3;border-bottom:1px solid #22262D;display:flex;justify-content:space-between"><span>AUS GP 2024 · R03 · 58 LAPS</span><span style="color:#3DDC84">● DRY</span></div>
+
+<div style="flex:1;overflow:hidden;padding:14px 16px;display:flex;flex-direction:column;gap:14px">
+
+<button type="button" style="display:flex;align-items:center;gap:10px;min-height:52px;padding:0 12px;background:#2A1214;border:1px solid #4A1C1F;color:#ECEEF1;font-family:inherit;text-align:left">
+<span class="mono" style="color:#9AA0A8;font-size:13px">P1</span>
+<span style="width:4px;height:20px;background:#E8002D"></span>
+<span style="font-weight:700;font-size:17px">Carlos Sainz</span>
+<span class="mono" style="margin-left:auto;font-size:11px;color:#C9CDD3">CHANGE ▾</span>
+</button>
+
+<div>
+<div class="lbl" style="margin-bottom:6px">Strategy · lap 1–58</div>
+<div style="display:grid;grid-template-columns:62px minmax(0,1fr);row-gap:6px;align-items:center">
+<span class="lbl">Actual</span>
+<div style="display:flex;gap:2px;height:16px"><div style="flex:16;background:#3A3F47"></div><div style="flex:25;background:#3A3F47"></div><div style="flex:17;background:#3A3F47"></div></div>
+<span class="lbl" style="color:#FF6B61">Yours</span>
+<div style="display:flex;gap:2px;height:16px"><div style="flex:14;background:#3A3F47"></div><div style="flex:27;background:#F2F2F2"></div><div style="flex:17;background:#FFD60A"></div></div>
+</div>
+</div>
+
+<div style="display:flex;flex-direction:column;gap:1px;background:#22262D;border:1px solid #22262D">
+<sc-for list="{{stops}}" as="s" hint-placeholder-count="2">
+<div style="background:#111317;padding:10px 12px;display:flex;flex-direction:column;gap:8px">
+<div style="display:flex;align-items:center;justify-content:space-between"><span class="lbl" style="color:#ECEEF1">{{s.name}}</span><span class="mono" style="font-size:11px;color:#9AA0A8">{{s.delta}}</span></div>
+<div style="display:flex;align-items:center;gap:10px">
+<button type="button" aria-label="One lap earlier" style="width:44px;height:44px;background:#181B20;border:1px solid #2C3038;color:#ECEEF1;font-size:18px">−</button>
+<span class="mono" style="width:48px;text-align:center;font-size:17px;font-weight:700">L{{s.lap}}</span>
+<button type="button" aria-label="One lap later" style="width:44px;height:44px;background:#181B20;border:1px solid #2C3038;color:#ECEEF1;font-size:18px">+</button>
+<div style="display:flex;gap:6px;margin-left:auto" role="group" aria-label="Tyre fitted">
+<sc-for list="{{s.tyres}}" as="t" hint-placeholder-count="3">
+<button type="button" aria-label="{{t.name}}" style="{{t.style}}">{{t.letter}}</button>
+</sc-for>
+</div>
+</div>
+</div>
+</sc-for>
+<div style="display:flex;background:#0D0F12">
+<button type="button" style="flex:1;min-height:44px;background:transparent;border:0;color:#FF6B61;font-family:'JetBrains Mono',monospace;font-size:11px;letter-spacing:.1em">+ ADD STOP</button>
+<button type="button" style="flex:1;min-height:44px;background:transparent;border:0;border-left:1px solid #22262D;color:#9AA0A8;font-family:'JetBrains Mono',monospace;font-size:11px;letter-spacing:.1em">REMOVE LAST</button>
+</div>
+</div>
+
+<div style="border:1px solid #22262D;background:#0D0F12;padding:12px">
+<div style="display:flex;justify-content:space-between;align-items:center"><span class="lbl">Sim · 500 runs</span><span class="mono" style="font-size:9px;color:#0A0B0D;background:#FFD60A;padding:2px 5px">SAMPLE</span></div>
+<div style="display:flex;align-items:baseline;gap:10px;margin-top:4px">
+<span class="mono" style="font-size:34px;font-weight:700;color:#3DDC84">−3.4s</span>
+<span class="mono" style="font-size:11px;color:#C9CDD3">P10 −7.9 · P90 +1.2</span>
+</div>
+<div style="display:flex;gap:4px;margin-top:8px;height:10px"><div style="flex:62;background:#B98CFF"></div><div style="flex:31;background:#6B6F78"></div><div style="flex:7;background:#3A3F47"></div></div>
+<div class="mono" style="display:flex;justify-content:space-between;font-size:11px;color:#C9CDD3;margin-top:4px"><span>P1 62%</span><span>P2 31%</span><span>P3 7%</span></div>
+</div>
+</div>
+
+<nav aria-label="Sections" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid #22262D;background:#0D0F12;padding-bottom:18px">
+<a href="#" style="min-height:52px;display:flex;align-items:center;justify-content:center;font-family:'JetBrains Mono',monospace;font-size:11px;letter-spacing:.1em;color:#9AA0A8;text-decoration:none">TIMING</a>
+<a href="#" aria-current="page" style="min-height:52px;display:flex;align-items:center;justify-content:center;font-family:'JetBrains Mono',monospace;font-size:11px;letter-spacing:.1em;color:#ECEEF1;text-decoration:none;box-shadow:inset 0 2px 0 #FF3B30">STRATEGY</a>
+<a href="#" style="min-height:52px;display:flex;align-items:center;justify-content:center;font-family:'JetBrains Mono',monospace;font-size:11px;letter-spacing:.1em;color:#9AA0A8;text-decoration:none">TRACE</a>
+</nav>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const tyre = (picked) => [['S','Soft','#FF4D4D'],['M','Medium','#FFD60A'],['H','Hard','#F2F2F2']].map(([letter, name, c]) => ({
+      letter, name,
+      style: 'width:44px;height:44px;border-radius:50%;font-family:JetBrains Mono,monospace;font-weight:700;font-size:14px;' + (letter === picked ? 'border:3px solid ' + c + ';background:#1B1E24;color:' + c : 'border:2px solid #3A3F47;background:transparent;color:#9AA0A8'),
+    }));
+    return {
+      stops: [
+        { name: 'Stop 1', lap: 14, tyres: tyre('H'), delta: '−2 vs actual' },
+        { name: 'Stop 2', lap: 41, tyres: tyre('M'), delta: 'as actual' },
+      ],
+    };
+  }
+}
+</script>
+</body>
+</html>

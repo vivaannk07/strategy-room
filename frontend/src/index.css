@@ -1,5 +1,44 @@
 @import "tailwindcss";
 
+/* Pit Wall tokens — design/pit-wall/DESIGN-SPEC.md. Additive: the scroll story at
+   `?story=true` keeps using Tailwind's own palette. */
+@theme {
+  --color-bg: #0a0b0d;
+  --color-panel: #0d0f12;
+  --color-panel-2: #111317;
+  --color-control: #181b20;
+  --color-line: #22262d;
+  --color-line-2: #2c3038;
+  --color-text: #eceef1;
+  --color-text-2: #c9cdd3;
+  --color-muted: #9aa0a8;
+  --color-accent: #ff3b30;
+  --color-accent-text: #ff6b61;
+  --color-purple: #b98cff;
+  --color-green: #3ddc84;
+  --color-yellow: #ffd60a;
+  --color-tyre-soft: #ff4d4d;
+  --color-tyre-medium: #ffd60a;
+  --color-tyre-hard: #f2f2f2;
+  --color-selected: #2a1214;
+
+  --font-display: "Titillium Web", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+/* The Pit Wall's label style: mono, uppercase, tracked, muted. 10px on phones. */
+@utility label-mono {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+
+  @media (width < 48rem) {
+    font-size: 10px;
+  }
+}
+
 /* Pinned stage height for <ScrollStory>. `svh` keeps the stage from resizing
    as mobile browser chrome hides on scroll; `vh` is the fallback. */
 @utility h-stage {

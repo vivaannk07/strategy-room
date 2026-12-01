@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import {
   motion,
   useMotionValue,
@@ -8,6 +8,7 @@ import {
 } from 'framer-motion'
 import { circuitFor } from '../../data/circuits'
 import { NEUTRAL_TINT } from '../../lib/raceData'
+import { useMedia } from '../../lib/useMedia'
 
 /**
  * The layers behind the whole landing page: a near-black base, a soft glow tinted for
@@ -195,18 +196,6 @@ function paddedViewBox({ x, y, width, height }, pad) {
   const padX = width * pad
   const padY = height * pad
   return [x - padX, y - padY, width + padX * 2, height + padY * 2].map(round).join(' ')
-}
-
-/** Whether `query` matches, kept current. */
-function useMedia(query) {
-  return useSyncExternalStore(
-    (onChange) => {
-      const list = window.matchMedia(query)
-      list.addEventListener('change', onChange)
-      return () => list.removeEventListener('change', onChange)
-    },
-    () => window.matchMedia(query).matches,
-  )
 }
 
 /**

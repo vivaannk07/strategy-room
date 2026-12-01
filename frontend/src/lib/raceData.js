@@ -288,3 +288,120 @@ export function buildDegradationSeries(degradationPerLap, maxAge) {
     })),
   }))
 }
+
+// ---------------------------------------------------------------------------
+// Pit Wall — multi-stop strategy and the timing tower
+// ---------------------------------------------------------------------------
+
+/** Team colour per Jolpica `constructor_id`, from design/pit-wall/DESIGN-SPEC.md. */
+export const TEAM_COLORS = {
+  ferrari: '#E8002D',
+  mclaren: '#FF8000',
+  red_bull: '#3671C6',
+  mercedes: '#27F4D2',
+  aston_martin: '#229971',
+  alpine: '#FF87BC',
+  williams: '#64C4FF',
+  rb: '#6692FF',
+  sauber: '#52E252',
+  haas: '#B6BABD',
+}
+
+/** Team colour for a `constructor_id`; any team not in the list gets neutral grey. */
+export function teamColor(constructorId) {
+  return TEAM_COLORS[constructorId] ?? '#6B6F78'
+}
+
+/**
+ * The Pit Wall's editable strategy, seeded from the driver's real stops so the user starts
+ * by moving real decisions. Compounds start on the picker default — the real ones are
+ * unknowable. A stop at or past the driver's last lap (an in-lap retirement) is dropped:
+ * there would be no lap left to run the new tyre on.
+ */
+export function initialStops(driver, totalLaps) {
+  const lastLap = driverLastLap(driver, totalLaps)
+  return driver.actual_pit_stops
+    .filter((stop) => stop.lap < lastLap)
+    .map((stop) => ({ lap: stop.lap, compound: DEFAULT_HYPOTHETICAL_COMPOUND }))
+}
+
+/**
+ * The laps stop `index` can move between without crossing a neighbour: one past the
+ * previous stop, one short of the next, and never on the last lap — the new tyre needs
+ * at least one lap.
+ */
+export function stopLapBounds(stops, index, lastLap) {
+  return {
+    min: (stops[index - 1]?.lap ?? 0) + 1,
+    max: (stops[index + 1]?.lap ?? lastLap) - 1,
+  }
+}
+
+/**
+ * `stops` with one more stop, in the middle of the widest free gap so it lands somewhere
+ * sensible; `null` when every lap that could hold a stop already does.
+ */
+export function addStop(stops, lastLap) {
+  const edges = [0, ...stops.map((stop) => stop.lap), lastLap]
+  let best = null
+  for (let i = 1; i < edges.length; i++) {
+    const room = edges[i] - edges[i - 1] - 1
+    if (room > 0 && (best == null || room > best.room)) {
+      best = { room, from: edges[i - 1], to: edges[i] }
+    }
+  }
+  if (!best) return null
+
+  const lap = Math.floor((best.from + best.to) / 2)
+  return [...stops, { lap, compound: DEFAULT_HYPOTHETICAL_COMPOUND }].sort(
+    (a, b) => a.lap - b.lap,
+  )
+}
+
+/** The `strategy` body for `POST /api/simulate`. */
+export function toStrategy(stops) {
+  return stops.map((stop) => ({ lap: stop.lap, compound_in: stop.compound }))
+}
+
+/** How a stop compares with the real stop in the same slot. */
+export function stopDeltaLabel(stop, actualStop) {
+  if (!actualStop) return 'New stop'
+  const diff = stop.lap - actualStop.lap
+  if (diff === 0) return 'Same lap as actual'
+  const laps = `${Math.abs(diff)} lap${Math.abs(diff) === 1 ? '' : 's'}`
+  return `${laps} ${diff < 0 ? 'earlier' : 'later'} than actual (L${actualStop.lap})`
+}
+
+// Jolpica statuses for a car still running at the flag. Anything else — "Retired",
+// "Accident", "Engine"… — ended the race early, even when it was still classified.
+const RUNNING_AT_FLAG = /^(Finished|Lapped|\+\d+ Laps?)$/
+
+/** Seconds → `+2.366` under a minute, `+1:33.222` over. */
+function formatGap(seconds) {
+  if (seconds < 60) return `+${seconds.toFixed(3)}`
+  const minutes = Math.floor(seconds / 60)
+  return `+${minutes}:${(seconds - minutes * 60).toFixed(3).padStart(6, '0')}`
+}
+
+/**
+ * The timing tower's right-hand column: the winner's race time, everyone else's gap to
+ * it, `+N LAP(S)` for a lapped car, `DNF L{n}` for a retirement and `DSQ` for a
+ * disqualification. `out` marks the last two, which the tower draws in red.
+ *
+ * A retirement never gets a time gap, even a classified one with a recorded time — that
+ * time covers fewer laps and isn't comparable. Nor does a car with no time at all.
+ */
+export function towerGap(driver, winner, totalLaps) {
+  if (driver.actual_position_text === 'D') return { text: 'DSQ', out: true }
+
+  const time = driver.actual_finish_time_seconds
+  const lapsDown = totalLaps - driver.actual_laps_completed
+  if (!RUNNING_AT_FLAG.test(driver.actual_status) || (lapsDown <= 0 && time == null)) {
+    return { text: `DNF L${driver.actual_laps_completed}`, out: true }
+  }
+  if (lapsDown > 0) return { text: `+${lapsDown} LAP${lapsDown === 1 ? '' : 'S'}`, out: false }
+
+  const winnerTime = winner?.actual_finish_time_seconds
+  if (driver === winner || winnerTime == null) return { text: formatRaceTime(time), out: false }
+  return { text: formatGap(time - winnerTime), out: false }
+}

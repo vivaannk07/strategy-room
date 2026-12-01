@@ -1,4 +1,4 @@
-export const TABS = [
+const TABS = [
   { id: 'timing', label: 'Timing' },
   { id: 'strategy', label: 'Strategy' },
   { id: 'trace', label: 'Trace' },

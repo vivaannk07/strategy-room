@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Strategy Room — pit wall</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Titillium+Web:wght@400;600;700&amp;family=JetBrains+Mono:wght@400;500;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0A0B0D}
+a{color:#ECEEF1}a:hover{color:#fff}
+.mono{font-family:'JetBrains Mono',ui-monospace,monospace;font-variant-numeric:tabular-nums}
+.lbl{font-family:'JetBrains Mono',monospace;font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#9AA0A8}
+</style>
+</helmet>
+<div style="min-height:100vh;background:#0A0B0D;color:#ECEEF1;font-family:'Titillium Web',system-ui,sans-serif;display:flex;flex-direction:column">
+
+<header style="display:flex;flex-wrap:wrap;align-items:center;gap:16px;padding:10px 24px;border-bottom:1px solid #22262D;background:#0D0F12">
+<div style="display:flex;align-items:center;gap:10px">
+<div style="width:6px;height:28px;background:#FF3B30;transform:skewX(-14deg)"></div>
+<div style="font-weight:700;font-size:20px;letter-spacing:.06em">STRATEGY ROOM</div>
+</div>
+<div class="mono" style="display:flex;flex-wrap:wrap;gap:6px;font-size:12px;color:#C9CDD3;flex:1 1 400px">
+<span style="padding:6px 10px;border:1px solid #22262D;background:#111317">2024 · R03</span>
+<span style="padding:6px 10px;border:1px solid #22262D;background:#111317">AUSTRALIAN GP · ALBERT PARK</span>
+<span style="padding:6px 10px;border:1px solid #22262D;background:#111317">58 LAPS</span>
+<span style="padding:6px 10px;border:1px solid #1F4D33;background:#0F1F17;color:#3DDC84">● DRY · SIMULATABLE</span>
+</div>
+<button type="button" style="min-height:44px;padding:0 16px;background:#111317;border:1px solid #2C3038;color:#ECEEF1;font-family:inherit;font-weight:600;font-size:14px">Change race</button>
+<button type="button" style="min-height:44px;padding:0 20px;background:#FF3B30;border:0;color:#0A0B0D;font-family:'JetBrains Mono',monospace;font-weight:700;font-size:13px;letter-spacing:.08em">RUN 500 SIMS ▸</button>
+</header>
+
+<main style="display:flex;flex-wrap:wrap;gap:1px;background:#22262D;flex:1">
+
+<section aria-label="Classification" style="flex:1 1 260px;max-width:320px;background:#0D0F12;padding:16px 0">
+<div class="lbl" style="padding:0 16px 10px">Classification · pick a driver</div>
+<sc-for list="{{tower}}" as="r" hint-placeholder-count="19">
+<button type="button" style="{{r.rowStyle}}">
+<span class="mono" style="width:22px;text-align:right;color:#9AA0A8;font-size:13px">{{r.p}}</span>
+<span style="{{r.barStyle}}"></span>
+<span class="mono" style="font-weight:700;font-size:14px;width:44px;text-align:left">{{r.code}}</span>
+<span class="mono" style="{{r.gapStyle}}">{{r.gap}}</span>
+</button>
+</sc-for>
+</section>
+
+<section style="flex:999 1 560px;min-width:0;background:#0A0B0D;display:flex;flex-direction:column;gap:1px">
+
+<div style="background:#0D0F12;padding:20px 24px">
+<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:8px">
+<div style="display:flex;align-items:baseline;gap:12px"><span style="font-size:26px;font-weight:700">Carlos Sainz</span><span style="color:#9AA0A8;font-size:15px">Ferrari · finished P1 · 1:20:26.843</span></div>
+<span class="lbl">Strategy · 2 stops</span>
+</div>
+
+<div style="margin-top:18px;display:grid;grid-template-columns:84px minmax(0,1fr);row-gap:10px;align-items:center">
+<span class="lbl">Lap</span>
+<div class="mono" style="display:flex;justify-content:space-between;font-size:11px;color:#9AA0A8"><span>1</span><span>10</span><span>20</span><span>30</span><span>40</span><span>50</span><span>58</span></div>
+<span class="lbl">Actual</span>
+<div style="display:flex;gap:3px;height:22px">
+<div style="flex:16;background:#3A3F47"></div><div style="flex:25;background:#3A3F47"></div><div style="flex:17;background:#3A3F47"></div>
+</div>
+<span class="lbl" style="color:#FF6B61">Your call</span>
+<div style="display:flex;gap:3px;height:22px">
+<div style="flex:14;background:#3A3F47"></div>
+<div class="mono" style="flex:27;background:#F2F2F2;color:#0A0B0D;font-size:11px;font-weight:700;display:flex;align-items:center;padding-left:8px">H · L15–41</div>
+<div class="mono" style="flex:17;background:#FFD60A;color:#0A0B0D;font-size:11px;font-weight:700;display:flex;align-items:center;padding-left:8px">M · L42–58</div>
+</div>
+</div>
+
+<div style="margin-top:22px;display:flex;flex-direction:column;gap:1px;background:#22262D;border:1px solid #22262D">
+<sc-for list="{{stops}}" as="s" hint-placeholder-count="2">
+<div style="display:flex;flex-wrap:wrap;align-items:center;gap:16px;padding:12px 14px;background:#111317">
+<span class="lbl" style="width:56px;color:#ECEEF1">{{s.name}}</span>
+<div style="display:flex;align-items:center">
+<button type="button" aria-label="One lap earlier" style="width:44px;height:44px;background:#181B20;border:1px solid #2C3038;color:#ECEEF1;font-size:18px">−</button>
+<span class="mono" style="width:64px;text-align:center;font-size:18px;font-weight:700">L{{s.lap}}</span>
+<button type="button" aria-label="One lap later" style="width:44px;height:44px;background:#181B20;border:1px solid #2C3038;color:#ECEEF1;font-size:18px">+</button>
+</div>
+<div style="display:flex;gap:8px" role="group" aria-label="Tyre fitted">
+<sc-for list="{{s.tyres}}" as="t" hint-placeholder-count="3">
+<button type="button" aria-label="{{t.name}}" style="{{t.style}}">{{t.letter}}</button>
+</sc-for>
+</div>
+<span class="mono" style="flex:1 1 140px;font-size:12px;color:#9AA0A8">{{s.delta}}</span>
+<button type="button" aria-label="Remove stop" style="min-height:44px;padding:0 12px;background:transparent;border:1px solid #2C3038;color:#9AA0A8;font-family:'JetBrains Mono',monospace;font-size:12px">REMOVE</button>
+</div>
+</sc-for>
+<button type="button" style="min-height:44px;background:#0D0F12;border:0;color:#FF6B61;font-family:'JetBrains Mono',monospace;font-size:12px;letter-spacing:.1em;text-align:left;padding:0 14px">+ ADD STOP</button>
+</div>
+<p class="mono" style="margin:10px 0 0;font-size:11px;color:#8A9099">Opening-stint compound isn't published by the data source, so it stays grey on both rows.</p>
+</div>
+
+<div style="background:#0D0F12;padding:20px 24px">
+<div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px">
+<span class="lbl">Lap time trace</span>
+<div class="mono" style="display:flex;gap:16px;font-size:11px;color:#C9CDD3"><span><span style="display:inline-block;width:14px;height:2px;background:#8A9099;vertical-align:middle"></span> ACTUAL</span><span><span style="display:inline-block;width:14px;height:2px;background:#FF3B30;vertical-align:middle"></span> YOUR CALL · MEAN</span></div>
+</div>
+<div style="margin-top:12px;display:grid;grid-template-columns:48px minmax(0,1fr);gap:8px">
+<div class="mono" style="display:flex;flex-direction:column;justify-content:space-between;font-size:10px;color:#9AA0A8;text-align:right"><span>1:25</span><span>1:23</span><span>1:21</span><span>1:19</span></div>
+<svg viewBox="0 0 580 180" preserveAspectRatio="none" role="img" aria-label="Lap times: actual versus your call" style="width:100%;height:200px;display:block;background:repeating-linear-gradient(to bottom,#1A1D22 0 1px,transparent 1px 60px)">
+<line x1="153" y1="0" x2="153" y2="180" stroke="#5A606A" stroke-dasharray="3 4"></line>
+<line x1="407" y1="0" x2="407" y2="180" stroke="#5A606A" stroke-dasharray="3 4"></line>
+<line x1="132" y1="0" x2="132" y2="180" stroke="#FF3B30" stroke-opacity=".7" stroke-dasharray="3 4"></line>
+<polyline fill="none" stroke="#8A9099" stroke-width="1.6" points="10,72 20,78 41,72 71,78 102,99 132,87 142,75"></polyline>
+<polyline fill="none" stroke="#8A9099" stroke-width="1.6" points="173,105 193,108 224,102 254,111 295,105 336,102 366,96 397,105"></polyline>
+<polyline fill="none" stroke="#8A9099" stroke-width="1.6" points="427,123 458,135 478,149 499,141 529,138 560,123 570,129"></polyline>
+<polyline fill="none" stroke="#FF3B30" stroke-width="2" points="10,72 20,78 41,72 71,78 102,99 122,93"></polyline>
+<polyline fill="none" stroke="#FF3B30" stroke-width="2" points="153,93 193,96 244,99 295,102 346,102 397,102"></polyline>
+<polyline fill="none" stroke="#FF3B30" stroke-width="2" points="427,126 458,138 478,151 499,144 529,141 560,127 570,132"></polyline>
+</svg>
+</div>
+</div>
+
+<div style="display:flex;flex-wrap:wrap;gap:1px">
+<div style="flex:3 1 380px;min-width:0;background:#0D0F12;padding:20px 24px">
+<div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;align-items:center">
+<span class="lbl">Track map · Albert Park · replay lap 41</span>
+<div class="mono" style="display:flex;gap:12px;font-size:11px"><span style="color:#B98CFF">S1</span><span style="color:#3DDC84">S2</span><span style="color:#FFD60A">S3</span></div>
+</div>
+<svg viewBox="0 0 360 240" role="img" aria-label="Albert Park circuit map with sector colours and car positions" style="width:100%;height:auto;max-height:300px;display:block;margin-top:8px">
+<polyline fill="none" stroke="#1A1D22" stroke-width="14" stroke-linejoin="round" stroke-linecap="round" points="{{s1}} {{s2}} {{s3}}"></polyline>
+<polyline fill="none" stroke="#B98CFF" stroke-width="3" stroke-linejoin="round" points="{{s1}}"></polyline>
+<polyline fill="none" stroke="#3DDC84" stroke-width="3" stroke-linejoin="round" points="{{s2}}"></polyline>
+<polyline fill="none" stroke="#FFD60A" stroke-width="3" stroke-linejoin="round" points="{{s3}}"></polyline>
+<line x1="154" y1="176" x2="170" y2="164" stroke="#ECEEF1" stroke-width="3"></line>
+<text x="172" y="182" fill="#C9CDD3" font-family="JetBrains Mono" font-size="9">START / FINISH</text>
+<circle cx="185.9" cy="81.7" r="6" fill="#E8002D" stroke="#0A0B0D" stroke-width="2"></circle>
+<text x="196" y="84" fill="#ECEEF1" font-family="JetBrains Mono" font-size="10" font-weight="700">SAI</text>
+<circle cx="191.4" cy="57.4" r="5" fill="#FF8000" stroke="#0A0B0D" stroke-width="2"></circle>
+<text x="201" y="58" fill="#C9CDD3" font-family="JetBrains Mono" font-size="9">NOR</text>
+<circle cx="182.7" cy="111" r="5" fill="#E8002D" stroke="#0A0B0D" stroke-width="2" fill-opacity=".7"></circle>
+<text x="160" y="114" fill="#C9CDD3" font-family="JetBrains Mono" font-size="9">LEC</text>
+</svg>
+</div>
+
+<div style="flex:2 1 260px;min-width:0;background:#0D0F12;padding:20px 22px;display:flex;flex-direction:column;gap:12px">
+<span class="lbl">Race control</span>
+<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px">
+<div class="mono" style="padding:10px 4px;text-align:center;font-size:11px;font-weight:700;border:1px solid #2C3038;color:#9AA0A8">SC</div>
+<div class="mono" style="padding:10px 4px;text-align:center;font-size:11px;font-weight:700;border:1px solid #2C3038;color:#9AA0A8">VSC</div>
+<div class="mono" style="padding:10px 4px;text-align:center;font-size:11px;font-weight:700;background:#0F1F17;border:1px solid #1F4D33;color:#3DDC84">CLEAR</div>
+</div>
+<div style="display:flex;flex-direction:column;border-top:1px solid #22262D">
+<sc-for list="{{log}}" as="m" hint-placeholder-count="7">
+<div class="mono" style="display:grid;grid-template-columns:40px minmax(0,1fr);gap:8px;padding:7px 0;border-bottom:1px solid #1A1D22;font-size:12px">
+<span style="color:#9AA0A8">{{m.lap}}</span><span style="{{m.style}}">{{m.text}}</span>
+</div>
+</sc-for>
+</div>
+</div>
+</div>
+
+<div style="background:#0D0F12;padding:20px 24px">
+<div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px">
+<span class="lbl">Lap timing · Sainz · laps 1–58</span>
+<div class="mono" style="display:flex;flex-wrap:wrap;gap:14px;font-size:11px;color:#C9CDD3">
+<span><span style="display:inline-block;width:10px;height:10px;background:#7C4DDB;vertical-align:middle"></span> FASTEST</span>
+<span><span style="display:inline-block;width:10px;height:10px;background:#1E8F52;vertical-align:middle"></span> PERSONAL BEST</span>
+<span><span style="display:inline-block;width:10px;height:10px;background:#8A7400;vertical-align:middle"></span> SLOWER</span>
+<span><span style="display:inline-block;width:10px;height:10px;background:#2C3038;vertical-align:middle"></span> PIT / LAP 1</span>
+</div>
+</div>
+<div style="margin-top:12px;display:grid;grid-template-columns:repeat(29,minmax(0,1fr));gap:2px">
+<sc-for list="{{grid}}" as="g" hint-placeholder-count="58">
+<div class="mono" style="{{g.style}}">{{g.n}}</div>
+</sc-for>
+</div>
+</div>
+</section>
+
+<aside aria-label="Simulation output" style="flex:1 1 300px;max-width:380px;background:#0D0F12;padding:20px 22px;display:flex;flex-direction:column;gap:18px">
+<div style="display:flex;justify-content:space-between;align-items:center"><span class="lbl">Sim output · 500 runs</span><span class="mono" style="font-size:10px;color:#0A0B0D;background:#FFD60A;padding:2px 6px">SAMPLE VALUES</span></div>
+<div>
+<div class="lbl">Δ vs actual (median)</div>
+<div class="mono" style="font-size:48px;font-weight:700;color:#3DDC84;line-height:1.1">−3.4s</div>
+<div class="mono" style="font-size:12px;color:#C9CDD3">P10 −7.9s · P90 +1.2s</div>
+</div>
+<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;background:#22262D;border:1px solid #22262D">
+<div style="background:#111317;padding:12px"><div class="lbl">Finish</div><div class="mono" style="font-size:22px;font-weight:700">P1</div></div>
+<div style="background:#111317;padding:12px"><div class="lbl">Race time</div><div class="mono" style="font-size:22px;font-weight:700">1:20:23.4</div></div>
+<div style="background:#111317;padding:12px"><div class="lbl">SC runs</div><div class="mono" style="font-size:22px;font-weight:700">118</div></div>
+<div style="background:#111317;padding:12px"><div class="lbl">Tyre model</div><div class="mono" style="font-size:14px;font-weight:700;color:#B98CFF">TIER 1 · DRIVER FIT</div></div>
+</div>
+<div>
+<div class="lbl" style="margin-bottom:10px">Finish position distribution</div>
+<sc-for list="{{dist}}" as="d" hint-placeholder-count="3">
+<div style="display:grid;grid-template-columns:32px minmax(0,1fr) 44px;align-items:center;gap:8px;margin-bottom:8px">
+<span class="mono" style="font-size:13px;font-weight:700">{{d.p}}</span>
+<div style="height:14px;background:#181B20"><div style="{{d.bar}}"></div></div>
+<span class="mono" style="font-size:12px;color:#C9CDD3;text-align:right">{{d.pct}}</span>
+</div>
+</sc-for>
+</div>
+<div style="border-top:1px solid #22262D;padding-top:14px">
+<div class="lbl" style="margin-bottom:6px">Engineer's read</div>
+<p style="margin:0;font-size:15px;line-height:1.45;color:#ECEEF1">Pitting two laps earlier onto hards clears traffic and holds the lead in most runs; the cost shows only when a safety car lands after lap 30.</p>
+</div>
+<div style="border-top:1px solid #22262D;padding-top:14px">
+<div class="lbl" style="margin-bottom:10px">Tyre model</div>
+<div class="mono" style="display:grid;grid-template-columns:minmax(0,1fr) auto;row-gap:8px;font-size:12px">
+<span style="color:#9AA0A8">Degradation (fitted)</span><span>0.055 s/lap</span>
+<span style="color:#9AA0A8">Fuel effect</span><span>−0.059 s/lap</span>
+<span style="color:#9AA0A8">Longest real stint</span><span>41 laps</span>
+<span style="color:#FF4D4D">Soft</span><span>1.6× · −0.30s fresh</span>
+<span style="color:#FFD60A">Medium</span><span>1.0× · baseline</span>
+<span style="color:#F2F2F2">Hard</span><span>0.6× · +0.40s fresh</span>
+</div>
+</div>
+<div style="border-top:1px solid #22262D;padding-top:14px">
+<div class="lbl" style="margin-bottom:10px">Position by lap</div>
+<svg viewBox="0 0 300 90" role="img" aria-label="Track position by lap, actual versus your call" style="width:100%;height:90px;display:block">
+<line x1="0" y1="10" x2="300" y2="10" stroke="#1A1D22"></line><line x1="0" y1="50" x2="300" y2="50" stroke="#1A1D22"></line><line x1="0" y1="85" x2="300" y2="85" stroke="#1A1D22"></line>
+<polyline fill="none" stroke="#8A9099" stroke-width="1.6" points="0,30 40,10 75,10 80,50 95,30 110,10 200,10 210,30 220,10 300,10"></polyline>
+<polyline fill="none" stroke="#FF3B30" stroke-width="2" points="0,30 40,10 65,10 70,50 85,10 200,10 210,30 220,10 300,10"></polyline>
+<text x="302" y="13" fill="#9AA0A8" font-family="JetBrains Mono" font-size="8" text-anchor="end">P1</text>
+</svg>
+</div>
+</aside>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1260}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const rows = [
+      ['1','SAI','#E8002D','1:20:26.8'],['2','LEC','#E8002D','+2.366'],['3','NOR','#FF8000','+5.904'],
+      ['4','PIA','#FF8000','+35.770'],['5','PER','#3671C6','+56.309'],['6','STR','#229971','+1:33.222'],
+      ['7','TSU','#6692FF','+1:35.601'],['8','ALO','#229971','+1:40.992'],['9','HUL','#B6BABD','+1:44.553'],
+      ['10','MAG','#B6BABD','+1 LAP'],['11','ALB','#64C4FF','+1 LAP'],['12','RIC','#6692FF','+1 LAP'],
+      ['13','GAS','#FF87BC','+1 LAP'],['14','BOT','#52E252','+1 LAP'],['15','ZHO','#52E252','+1 LAP'],
+      ['16','OCO','#FF87BC','+1 LAP'],['17','RUS','#27F4D2','DNF L56'],['18','HAM','#27F4D2','DNF L15'],['19','VER','#3671C6','DNF L3']
+    ];
+    const tower = rows.map(([p, code, c, gap]) => {
+      const sel = code === 'SAI';
+      return {
+        p, code, gap,
+        rowStyle: 'display:flex;align-items:center;gap:10px;width:100%;min-height:44px;padding:0 16px;border:0;font-family:inherit;color:#ECEEF1;text-align:left;' + (sel ? 'background:#2A1214;box-shadow:inset 3px 0 0 #FF3B30' : 'background:transparent'),
+        barStyle: 'width:4px;height:18px;background:' + c,
+        gapStyle: 'margin-left:auto;font-size:12px;color:' + (gap.startsWith('DNF') ? '#FF6B61' : '#C9CDD3'),
+      };
+    });
+    const tyre = (picked) => [['S','Soft','#FF4D4D'],['M','Medium','#FFD60A'],['H','Hard','#F2F2F2']].map(([letter, name, c]) => ({
+      letter, name,
+      style: 'width:44px;height:44px;border-radius:50%;font-family:JetBrains Mono,monospace;font-weight:700;font-size:15px;' + (letter === picked ? 'border:3px solid ' + c + ';background:#1B1E24;color:' + c : 'border:2px solid #3A3F47;background:transparent;color:#9AA0A8'),
+    }));
+    const pit = [1, 16, 17, 41, 42];
+    const pb = [11, 20, 26, 46, 47, 52, 53];
+    const grid = Array.from({ length: 58 }, (_, i) => {
+      const n = i + 1;
+      const bg = n === 48 ? '#7C4DDB' : pit.includes(n) ? '#2C3038' : pb.includes(n) ? '#1E8F52' : '#8A7400';
+      return { n, style: 'height:26px;display:flex;align-items:center;justify-content:center;font-size:9px;color:#ECEEF1;background:' + bg };
+    });
+    const log = [
+      ['L01', 'LIGHTS OUT · TRACK CLEAR', '#3DDC84'],
+      ['L03', 'VER RETIRED', '#FF6B61'],
+      ['L15', 'HAM RETIRED', '#FF6B61'],
+      ['L16', 'SAI PIT · 17.6s', '#ECEEF1'],
+      ['L41', 'SAI PIT · 17.7s', '#ECEEF1'],
+      ['L57', 'RUS RETIRED', '#FF6B61'],
+      ['L58', 'NEUTRALISED LAP DETECTED', '#FFD60A'],
+    ].map(([lap, text, c]) => ({ lap, text, style: 'color:' + c }));
+    return {
+      grid, log,
+      s1: '161.9,170.5 151.2,159.9 135.4,143.8 134.1,141.6 134.9,139.2 136.4,135.6 136.8,131.3 136.2,127.7 134.4,124.0 130.3,119.7 122.3,112.1 116.6,105.9 108.1,95.8 101.9,86.8 95.9,76.2 93.5,71.0 94.1,68.9 95.4,68.2 99.7,67.5 107.8,65.9 109.7,64.5 110.4,61.0 109.8,45.2 109.6,39.4 111.5,36.9 125.1,27.1 127.7,25.5 140.1,20.5 143.8,19.1',
+      s2: '143.8,19.1 149.0,16.2 152.3,14.3 154.8,14.0 157.3,16.3 161.3,19.4 164.3,20.5 171.5,21.1 177.7,22.7 183.8,26.4 188.0,31.1 191.2,38.1 192.2,43.1 195.1,59.0 194.8,63.4 193.1,67.9 190.0,72.0 187.5,75.9 186.3,79.8 183.0,97.3 182.6,102.0 182.8,108.5 184.2,115.5 186.7,122.2 190.7,129.0 195.6,135.0 206.6,144.7 210.0,147.0 213.5,148.3 218.5,148.3 225.3,148.3 228.8,149.6 232.0,152.1 236.6,156.0',
+      s3: '236.6,156.0 244.2,162.4 248.7,166.2 252.5,170.8 256.1,177.8 257.9,183.1 262.7,199.7 265.6,210.2 266.5,214.6 265.7,215.9 252.7,221.2 241.5,225.6 239.3,226.0 235.9,225.2 233.0,223.0 232.0,221.5 225.4,209.3 221.4,202.8 220.4,201.4 218.8,201.2 211.0,209.7 208.9,211.3 206.4,212.1 204.0,211.9 200.9,210.3 161.9,170.5',
+      tower,
+      stops: [
+        { name: 'Stop 1', lap: 14, tyres: tyre('H'), delta: '2 laps earlier than actual (L16)' },
+        { name: 'Stop 2', lap: 41, tyres: tyre('M'), delta: 'Same lap as actual' },
+      ],
+      dist: [
+        { p: 'P1', pct: '62%', bar: 'height:14px;width:62%;background:#B98CFF' },
+        { p: 'P2', pct: '31%', bar: 'height:14px;width:31%;background:#6B6F78' },
+        { p: 'P3', pct: '7%', bar: 'height:14px;width:7%;background:#6B6F78' },
+      ],
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -4,7 +4,7 @@ async function openStory(browser, { w, h, novt, reduced }) {
   const ctx = await browser.newContext({ viewport: { width: w, height: h }, reducedMotion: reduced ? 'reduce' : 'no-preference' });
   const p = await ctx.newPage();
   if (novt) await p.addInitScript(() => { delete window.ViewTimeline; });
-  await p.goto('http://localhost:5173/');
+  await p.goto('http://localhost:5173/?story=true');
   await p.waitForTimeout(1200);
   const story = await p.evaluate(() => { const s = document.getElementById('story'); const r = s.getBoundingClientRect(); return { top: r.top + scrollY, h: r.height, vh: innerHeight }; });
   const to = async (q, wait = 900) => { await p.evaluate(({ story, q }) => scrollTo(0, story.top + q * (story.h - story.vh)), { story, q }); await p.waitForTimeout(wait); };
