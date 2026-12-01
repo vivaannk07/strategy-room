@@ -83,12 +83,19 @@ class SimulationRequest(BaseModel):
     round: int
     driver_id: str
     strategy: list[StrategyStop]
-    num_simulations: int = 500
+    num_simulations: int = Field(500, ge=1, le=5000)
 
 
 class SimulationSummary(BaseModel):
     mean_time_seconds: float
     median_time_seconds: float
+    # 10th / 90th percentile of total race time across the runs.
+    p10_time_seconds: float
+    p90_time_seconds: float
+    # Real SC/VSC laps of this race replayed in every run (Step 5), and how many of the
+    # submitted stops fall on one and so get the safety-car pit discount.
+    neutralized_laps: list[int]
+    stops_under_neutralisation: int
     # null when the driver has no baseline race time (retirement).
     delta_vs_actual_seconds: float | None
     # Finish position -> how many of the num_simulations runs ended there.

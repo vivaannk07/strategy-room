@@ -180,6 +180,9 @@ Runs the Monte Carlo simulation for a hypothetical strategy against a race's bas
 }
 ```
 
+`num_simulations` is optional (default 500) and must be between 1 and 5000 inclusive;
+anything outside that range is rejected with FastAPI's standard 422 validation error.
+
 **Compound note.** `compound_in` is **user input only** — it's what the user picks on the
 timeline UI, not something we can read back from Jolpica. Because the real stint compounds
 are unknown, the baseline is the driver's actual *lap times*, not a reconstructed
@@ -204,6 +207,10 @@ where the number came from.
   "simulated": {
     "mean_time_seconds": 4476.5,
     "median_time_seconds": 4476.2,
+    "p10_time_seconds": 4468.9,
+    "p90_time_seconds": 4483.1,
+    "neutralized_laps": [],
+    "stops_under_neutralisation": 0,
     "delta_vs_actual_seconds": -4.2,
     "finish_position_distribution": {
       "1": 412,
@@ -230,6 +237,16 @@ where the number came from.
 }
 ```
 
+- `p10_time_seconds` / `p90_time_seconds` — 10th and 90th percentile of total race time
+  across the runs (same run times as `mean`/`median`). The band 80% of runs finish inside.
+- `neutralized_laps` — the laps of this race really run behind a safety car or VSC (plus
+  restart laps), as detected by the pace model, that the simulation replayed. On these
+  laps the hypothetical driver runs the recorded neutralised pace instead of modeled tire
+  pace, in every run. Empty for a race with no detected neutralisation (Monza 2024).
+- `stops_under_neutralisation` — how many of the submitted stops fall on one of those laps.
+  Each such stop gets the safety-car pit discount (15–18s off the pit-lane loss, never
+  below 5s); stops on green laps pay the full loss. There are no random safety cars — see
+  simulation-logic.md Step 5.
 - `finish_position_distribution` — how many of the `num_simulations` runs ended in each position.
 - `lap_by_lap` — track position per lap for both strategies, used to draw the Compare view
   chart (median run, not all 500). `actual_position` comes from

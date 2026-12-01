@@ -57,7 +57,9 @@ __all__ = [
 #   4: adjacent blocks are merged before the length check can wave their halves through
 #      separately, and a block the whole field pits inside is a conditions change - the
 #      one signal still readable on the laps where the spread test goes blind.
-MODEL_VERSION = 4
+#   5: no change to the fit itself. Bumped with the simulation's switch from random
+#      safety cars to replaying `neutralized_laps`, which made that field load-bearing.
+MODEL_VERSION = 5
 
 # --- Step C: pooled fuel coefficient ---------------------------------------
 # ~0.03 s/kg x ~1.8 kg/lap. The band covers a short lap (Monaco) to a long one (Spa);

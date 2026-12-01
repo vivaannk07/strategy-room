@@ -21,7 +21,7 @@ from __future__ import annotations
 import random
 from bisect import bisect_left
 from dataclasses import dataclass, replace
-from statistics import fmean, median
+from statistics import fmean, median, quantiles
 
 from app.pace_model import (
     CONDITIONS_MIXED,
@@ -128,33 +128,8 @@ CLEAN_STOP_CEILING = 40.0
 MIN_CLEAN_STOPS = 5
 
 # --- Step 5: safety car ----------------------------------------------------
-DEFAULT_SAFETY_CAR_PROBABILITY = 0.30
-SAFETY_CAR_PROBABILITY: dict[str, float] = {
-    "marina_bay": 0.80,
-    "monaco": 0.70,
-    "jeddah": 0.70,
-    "baku": 0.65,
-    "villeneuve": 0.65,
-    "vegas": 0.55,
-    "albert_park": 0.50,
-    "interlagos": 0.50,
-    "imola": 0.45,
-    "miami": 0.45,
-    "rodriguez": 0.45,
-    "spa": 0.45,
-    "red_bull_ring": 0.40,
-    "suzuka": 0.40,
-    "americas": 0.35,
-    "bahrain": 0.35,
-    "losail": 0.35,
-    "shanghai": 0.35,
-    "silverstone": 0.35,
-    "yas_marina": 0.35,
-    "zandvoort": 0.35,
-    "monza": 0.30,
-    "hungaroring": 0.25,
-    "catalunya": 0.20,
-}
+# No random safety cars: the race's real neutralised laps (Step 0) are replayed in
+# every run, and only a stop placed on one of them is discounted.
 # A stop taken under a safety car costs much less relative to the field.
 SAFETY_CAR_DISCOUNT_RANGE = (15.0, 18.0)
 # ...but never nothing: the driver still drives the pit lane.
@@ -589,14 +564,35 @@ def _sample_pit_loss(baseline: RaceBaseline, rng: random.Random) -> float:
     return rng.uniform(*PIT_PENALTY_RANGE)
 
 
-def _sample_safety_car_lap(baseline: RaceBaseline, rng: random.Random) -> int | None:
-    """Whether a safety car happens this run, and on which lap. Weighted toward mid-race."""
-    probability = SAFETY_CAR_PROBABILITY.get(
-        baseline.circuit_id, DEFAULT_SAFETY_CAR_PROBABILITY
-    )
-    if rng.random() >= probability or baseline.total_laps < 2:
-        return None
-    return int(rng.triangular(1, baseline.total_laps, baseline.total_laps / 2))
+def _neutralized_pace(
+    baseline: RaceBaseline, driver_id: str, laps: set[int]
+) -> dict[int, float]:
+    """Step 5: what each real neutralised lap actually took, replayed in every run.
+
+    The driver's own recorded time when the lap was clean for them; otherwise (their
+    real in- or out-lap, or no row) the median over cars that weren't pitting on it.
+    A modeled lap is green-flag pace by construction, so without this a race that had a
+    safety car comes out a safety car's worth faster than reality.
+    """
+
+    def clean(rid: str, lap: int) -> bool:
+        pits = baseline.pit_laps.get(rid, [])
+        return lap not in pits and lap - 1 not in pits
+
+    own = baseline.lap_times.get(driver_id, {})
+    pace: dict[int, float] = {}
+    for lap in sorted(laps):
+        if lap in own and clean(driver_id, lap):
+            pace[lap] = own[lap]
+            continue
+        field = [
+            times[lap]
+            for rid, times in baseline.lap_times.items()
+            if lap in times and clean(rid, lap)
+        ]
+        if field:
+            pace[lap] = median(field)
+    return pace
 
 
 @dataclass
@@ -615,20 +611,17 @@ def _simulate_once(
     first_changed_lap: int,
     final_lap: int,
     baseline: RaceBaseline,
+    neutral_pace: dict[int, float],
     rng: random.Random,
 ) -> _Run:
     """One end-to-end run of steps 1-5."""
-    safety_car_lap = _sample_safety_car_lap(baseline, rng)
-
-    # Step 2 + 5: price each stop, then discount the one taken at or before the safety
-    # car. Only one stop is discounted per run - a single safety car is a single event.
+    # Step 2 + 5: price each stop, then discount every one placed on a lap the race
+    # really ran neutralised. Stops on green laps pay the full pit-lane loss.
     penalties = {lap: _sample_pit_loss(baseline, rng) for lap in strategy_laps}
-    if safety_car_lap is not None:
-        eligible = [lap for lap in strategy_laps if lap <= safety_car_lap]
-        if eligible:
-            lucky = max(eligible)
-            discounted = penalties[lucky] - rng.uniform(*SAFETY_CAR_DISCOUNT_RANGE)
-            penalties[lucky] = max(MIN_EFFECTIVE_PIT_LOSS, discounted)
+    for lap in strategy_laps:
+        if lap in neutral_pace:
+            discounted = penalties[lap] - rng.uniform(*SAFETY_CAR_DISCOUNT_RANGE)
+            penalties[lap] = max(MIN_EFFECTIVE_PIT_LOSS, discounted)
 
     ages = _tire_age_by_lap(final_lap, set(strategy_laps))
     cumulative = 0.0
@@ -646,7 +639,13 @@ def _simulate_once(
             if lap in strategy_laps:
                 cumulative += penalties[lap]
         else:
-            cumulative += pace.lap_time(compound, ages[lap], lap, sampled_degradation)
+            # Step 5: a real neutralised lap is replayed, not modeled - tires and
+            # strategy don't change how fast the field follows a safety car.
+            cumulative += (
+                neutral_pace[lap]
+                if lap in neutral_pace
+                else pace.lap_time(compound, ages[lap], lap, sampled_degradation)
+            )
             if lap in strategy_laps:
                 cumulative += penalties[lap]
             # Step 4: lower cumulative time = ahead on track.
@@ -720,6 +719,11 @@ def run_simulation(
     stderr = pace.stderr_for(hypothetical_max_age)
     beyond_evidence = hypothetical_max_age > pace.max_race_age
 
+    neutralized = set(baseline.pace_model.neutralized_laps) if baseline.pace_model else set()
+    neutral_pace = _neutralized_pace(
+        baseline, driver_id, {lap for lap in neutralized if lap <= final_lap}
+    )
+
     rng = random.Random(seed)
     runs = [
         _simulate_once(
@@ -737,6 +741,7 @@ def run_simulation(
             first_changed_lap=first_changed_lap,
             final_lap=final_lap,
             baseline=baseline,
+            neutral_pace=neutral_pace,
             rng=rng,
         )
         for _ in range(request.num_simulations)
@@ -751,6 +756,7 @@ def run_simulation(
     millis = baseline.finish_time_ms.get(driver_id)
     baseline_time = None if millis is None else millis / 1000.0
     mean_time = fmean(times)
+    deciles = quantiles(times, n=10, method="inclusive")
 
     return SimulationResponse(
         season=baseline.season,
@@ -760,6 +766,10 @@ def run_simulation(
         simulated=SimulationSummary(
             mean_time_seconds=round(mean_time, 3),
             median_time_seconds=round(median(times), 3),
+            p10_time_seconds=round(deciles[0], 3),
+            p90_time_seconds=round(deciles[-1], 3),
+            neutralized_laps=sorted(neutral_pace),
+            stops_under_neutralisation=sum(lap in neutral_pace for lap in strategy_laps),
             delta_vs_actual_seconds=(
                 None if baseline_time is None else round(mean_time - baseline_time, 3)
             ),

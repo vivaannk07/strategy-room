@@ -103,9 +103,9 @@ neutralized. Mark it, and mark the following lap too (restart laps are also
 unrepresentative). This is far more reliable than per-driver detection, which can't
 tell a safety car from one driver having a bad lap.
 
-Store the detected lap numbers — Step 5 of the sim (safety-car randomness) currently
-guesses circuit probability from a hardcoded table, and knowing which laps were
-actually neutralized in *this* race is worth having recorded regardless.
+Store the detected lap numbers — Step 5 of the sim replays them: on these laps the
+hypothetical driver runs the recorded neutralised pace, and a stop placed on one gets the
+safety-car pit discount. There is no random safety car.
 
 **Traffic.** Traffic can only ever make a lap slower, never faster, so trim one-sided:
 fit, compute residuals, drop laps whose residual is more than `+1.0 s` above the

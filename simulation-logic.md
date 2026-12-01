@@ -3,7 +3,7 @@
 Plain-language notes on how the "what if" engine works — written before any code so Claude Code implements this reasoning instead of inventing its own.
 
 ## Goal
-Given a real past race and a hypothetical pit strategy for one driver (different lap(s) and/or tire compound(s) than what actually happened), compute what that driver's finishing time and position would likely have been — as a range of outcomes, not a single number, because real races have randomness (safety cars) a single deterministic run can't capture.
+Given a real past race and a hypothetical pit strategy for one driver (different lap(s) and/or tire compound(s) than what actually happened), compute what that driver's finishing time and position would likely have been — as a range of outcomes, not a single number, because the pit-lane loss and the measured tire falloff are both uncertain and a single deterministic run can't show that.
 
 ## Inputs
 - Real race's lap-by-lap data (baseline, from `laps` table — `lap_time_seconds`, `position`)
@@ -185,8 +185,9 @@ The two sides now agree much more closely at the boundary lap than they used to,
 the modeled side starts from the driver's own fitted pace rather than a median plus a
 generic curve. The seam at `first_changed_lap` should be far less visible on the chart.
 It won't vanish: the modeled side is green-flag pace by construction, while the recorded
-side contains the traffic and neutralizations that actually happened, so a long modeled
-tail still reads slightly optimistic.
+side contains the traffic that actually happened, so a long modeled tail still reads
+slightly optimistic. Neutralizations are no longer part of that gap — Step 5 replays them
+on the modeled side too.
 
 ## Step 4 — Track position / traffic (undercut-overcut)
 This is what makes it a strategy simulator rather than a lap-time calculator:
@@ -198,26 +199,45 @@ This is what makes it a strategy simulator rather than a lap-time calculator:
   gone rather than treating a missing lap as an infinitely slow one, or positions will
   drift upward for free late in the race.
 
-## Step 5 — Safety car randomness
-Each circuit has a historical safety-car probability, keyed by `races.circuit_id` (e.g.
-`monza`) — hardcode per-circuit values if available, otherwise a flat ~30% default for v1.
-Per simulation run:
-- Randomly decide if a safety car occurs, and on which lap (weighted toward mid-race).
-- If it falls at or after the hypothetical driver's pit lap, discount the pit-stop penalty from Step 2 by roughly 15–18s for that run (a stop taken under safety car costs much less relative to the field).
-- This is the main reason a single run isn't representative — whether a safety car interacts favorably or unfavorably with a chosen pit lap is luck, which is exactly what real strategists plan around.
+## Step 5 — Safety car: replay the real ones
+The question the app answers is "what if this driver had pitted differently *in this
+race*" — and this race's safety cars are part of this race. So there is no random safety
+car any more. Step 0 records `neutralized_laps`, the laps actually run behind a safety car
+or VSC (plus each restart lap), and every run replays them:
 
-Step 0 now records `neutralized_laps` — which laps of *this* race were actually run behind
-a safety car or VSC. That's better raw material for tuning the hardcoded per-circuit
-probabilities than the guesses they started as, once enough races are cached.
+- **Neutralised laps are replayed, not modeled.** On a lap in `neutralized_laps`, the
+  hypothetical driver's lap time is the recorded neutralised pace, even after the first
+  changed lap: their own recorded time on that lap if it was clean for them (not their
+  real in- or out-lap), otherwise the median recorded time on that lap across cars that
+  weren't pitting on it. Tire age and compound don't change how fast the field follows a
+  safety car.
+- **A stop placed on a neutralised lap is discounted** by 15–18s (`SAFETY_CAR_DISCOUNT_RANGE`,
+  never below 5s of loss), because the field is slowed while the car is in the pit lane.
+  Every such stop gets it. Stops on green laps pay the full Step 2 loss.
+
+Why: the modeled side is green-flag pace by construction, so a sampled safety car that
+only ever discounted a stop — and never slowed a lap — made any race that really had a
+safety car come out a safety car's worth *faster* than reality. Australia 2024 with
+Sainz's own stops on laps 16 and 41 simulated 65s quicker than he actually was, almost
+all of it the VSC laps 17–18 and 57–58.
+
+This makes the timing of a stop against the real neutralisations a real effect in the
+result, which is exactly what strategists plan around. The response reports which laps
+were replayed (`neutralized_laps`) and how many submitted stops fall on one
+(`stops_under_neutralisation`). Detection is Step 0's best effort (`degradation-model.md`
+Step B): a neutralisation it misses is modeled as a green lap, one it invents is replayed
+at the field's recorded pace for that lap.
 
 ## Step 6 — Monte Carlo
-Run Steps 1–5 end to end **~500 times** per request, re-rolling safety car randomness each time. Collect:
-- Mean and median total race time
+Run Steps 1–5 end to end **~500 times** per request, re-rolling the pit-loss and degradation samples each time. Collect:
+- Mean and median total race time, and the 10th/90th percentile band
 - Distribution of finishing positions (count of runs per finishing position)
 - Delta vs. the actual real-race result — baseline is `race_results.finish_time_ms / 1000`
 
-There are now **three** sources of run-to-run variance, not two. Alongside the safety car
-and the pit-loss sample, each run resamples `degradation` from
+There are **two** sources of run-to-run variance: the pit-loss sample (Step 2, plus the
+safety-car discount when a stop is on a neutralised lap) and degradation. The random
+safety car that used to be a third is gone — Step 5 replays the real ones. Each run
+resamples `degradation` from
 `Normal(derived, stderr)`, with `stderr` inflated per the Step 1 envelope and the sample
 clamped at zero (tires never get faster with age). This is what buys the model its
 honesty: a stint inside the observed range returns a tight distribution, while a wild

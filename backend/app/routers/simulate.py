@@ -16,11 +16,6 @@ from app.schemas import SimulationRequest, SimulationResponse, UnsupportedCondit
 
 router = APIRouter(prefix="/api", tags=["simulate"])
 
-# Each iteration is cheap, but 500 is the documented working point and an unbounded
-# count would let one request occupy a worker thread indefinitely.
-MAX_SIMULATIONS = 5000
-
-
 def _load_baseline(season: int, round_: int) -> repository.RaceBaseline | None:
     with connect() as conn:
         return repository.load_race_baseline(conn, season, round_)
@@ -83,12 +78,6 @@ def _run(request: SimulationRequest, baseline: repository.RaceBaseline) -> Simul
 )
 async def simulate(request: SimulationRequest) -> SimulationResponse:
     """Run the Monte Carlo simulation for a hypothetical strategy against the baseline."""
-    if not 1 <= request.num_simulations <= MAX_SIMULATIONS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"num_simulations must be between 1 and {MAX_SIMULATIONS}.",
-        )
-
     # Same fetch-on-demand path as GET /api/races/{season}/{round}: a race can be
     # simulated without having been opened in the UI first, and a miss on the read is
     # what tells us to go and get it.
