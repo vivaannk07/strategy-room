@@ -23,7 +23,7 @@ function percentOf(lap, maxPitLap) {
 /**
  * Scene 3 — the controls. Moves the first stop and picks what the car goes onto.
  *
- * State is owned by <LandingPage> rather than here: scene 4 reads the same call back
+ * State is owned by <MockLandingPage> rather than here: scene 4 reads the same call back
  * out, and next pass it becomes the `strategy` body of `POST /api/simulate`.
  *
  * @param {{lap: number, compound: string}} strategy  The user's current call.

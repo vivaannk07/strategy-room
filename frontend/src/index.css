@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
-/* Pit Wall tokens — design/pit-wall/DESIGN-SPEC.md. Additive: the scroll story at
-   `?story=true` keeps using Tailwind's own palette. */
+/* Pit Wall tokens — design/pit-wall/DESIGN-SPEC.md. Additive: the mock scroll story at
+   `?mock=true` keeps using Tailwind's own palette. */
 @theme {
   --color-bg: #0a0b0d;
   --color-panel: #0d0f12;

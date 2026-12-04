@@ -51,8 +51,7 @@ function Pending({ races, raceDetail }) {
 
 /**
  * The Pit Wall: one screen with the race's classification, the selected driver's strategy
- * and its simulation, the recorded lap trace and timing, and race control. The track map
- * comes later.
+ * and its simulation, the recorded lap trace and timing, the track map and race control.
  *
  * Opens on the most recent cached race and its winner so the wall is never empty.
  */

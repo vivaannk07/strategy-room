@@ -37,10 +37,34 @@ Screen-by-screen frontend plan: see `frontend-plan.md`.
 - Commits happen manually through GitHub Desktop, not from the CLI.
 - Keep responses direct — don't re-explain things already covered in this file.
 
-## Folder structure (target)
+## Folder structure
+```
+backend/
+  app/            FastAPI app: main.py, routers/ (races, simulate), simulation.py, pace_model.py,
+                  jolpica.py (upstream client), ingest.py + repository.py + db.py (Postgres cache)
+  migrations/     SQL migrations on top of schema.sql
+  scripts/        ingest_race.py, fit_pace_model.py
+design/pit-wall/  DESIGN-SPEC.md + HTML mockups (Main, Phone) for the Pit Wall
+frontend/
+  src/pages/      PitWallPage.jsx (`/`), MockLandingPage.jsx (`?mock=true`)
+  src/components/pitwall/   Pit Wall panels
+  src/components/landing/   charts the Pit Wall reuses (LapPaceChart, PositionChart, RequestError)
+                            + pieces the mock story uses (SceneFrame, StintBar, CircuitBackdrop,
+                            TrackOutline); landing/mock/ holds the mock story's scenes
+  src/components/ScrollStory.jsx   pinned/crossfade scroll engine (mock story only)
+  src/lib/        api.js, useApiResource.js, useMedia.js, raceData.js (+ raceData.check.js),
+                  mockRaceData.js
+  src/data/       circuitOutlines.js (generated, Pit Wall track map), circuits.js (mock art)
+  tools/          build-circuit-outlines.mjs, regenerates src/data/circuitOutlines.js
+tests/e2e/        empty; see its README
+```
 
 ## Current status
-Backend implemented through the simulation endpoints, plus a read-only per-driver laps route (see `api-contract.md`). Frontend: Vite + Tailwind v4 + Framer Motion. `/` is the **Pit Wall** redesign (`src/pages/PitWallPage.jsx`, components in `src/components/pitwall/`, spec in `design/pit-wall/DESIGN-SPEC.md`). Batch 1 is built: theme tokens + fonts, responsive shell (desktop 3-column, tablet 2-column, phone tabs), header, race picker, classification tower and multi-stop strategy editor (helpers at the end of `src/lib/raceData.js`, self-check `node src/lib/raceData.check.js`). Batch 2: RUN 500 SIMS calls `POST /api/simulate` with the editor's stops, and `src/components/pitwall/SimOutput.jsx` shows the result (desktop right column; phone summary card on Strategy, full panel on Trace). A result goes STALE when the race, driver or stops change, and a 409 turns the conditions chip red. Batch 3: lap time trace (actual laps only, pit laps as gaps), lap timing grid and race control (built from race detail plus the last sim's `neutralized_laps`), and a WITHIN MODEL NOISE state on the sim delta. The track map is still a labelled placeholder, and the "your call" trace overlay waits on the backend's per-lap simulated times. `?story=true` mounts the original scroll-scrubbed landing flow — `src/components/ScrollStory.jsx` (reusable pinned/crossfade engine) driving five scenes in `src/components/landing/`, mounted via `src/pages/LandingPage.jsx`. The landing flow is wired to the real API end-to-end (race list → race detail/drivers → driver laps → `POST /api/simulate`) through `src/lib/api.js` and `src/lib/useApiResource.js`. `?mock=true` instead mounts `src/pages/MockLandingPage.jsx` — frozen copies of the pre-wiring scenes in `src/components/landing/mock/`, fed by `src/lib/mockRaceData.js`, no network calls — for offline dev/demos. Screens 1–4 from `frontend-plan.md` are not built as separate screens, and there's no router installed.
+Backend implemented through the simulation endpoints, plus a read-only per-driver laps route (see `api-contract.md`). Simulations are deterministic (seed derived from the request) and return a `paired` comparison against the model's replay of the real stops.
+
+Frontend: Vite + Tailwind v4 + Framer Motion, no router. `/` is the **Pit Wall** (`src/pages/PitWallPage.jsx`, components in `src/components/pitwall/`, spec in `design/pit-wall/DESIGN-SPEC.md`): responsive shell (desktop 3-column, tablet 2-column, phone Timing/Strategy/Trace tabs), header with the conditions chip, race picker, classification tower, and multi-stop strategy editor. RUN 500 SIMS calls `POST /api/simulate`, and `SimOutput.jsx` shows the result (desktop right column; phone summary card on Strategy, full panel on Trace). The headline is `paired.median_seconds` vs the model's replay of the real strategy, with a verdict badge from `paired.faster_share` (CLEARLY/LEANS FASTER, TOSS-UP, LEANS/CLEARLY SLOWER, SAME AS THE REPLAY) and a smaller "vs real race" line. A result goes STALE when the race, driver or stops change, and a 409 turns the conditions chip red. Below the editor: lap time trace (actual laps in grey, the median run's "your call" laps in red, pit laps as gaps), track map (`TrackPanel.jsx`, real outlines for the 2023–24 circuits from `src/data/circuitOutlines.js`, named from race detail's `circuit_name`), race control (neutralised laps from race detail, before any run) and lap timing grid. Pure helpers live in `src/lib/raceData.js`, with the self-check `node src/lib/raceData.check.js`.
+
+`?mock=true` mounts `src/pages/MockLandingPage.jsx`, the original scroll-scrubbed landing story (`ScrollStory.jsx` driving the scenes in `src/components/landing/mock/`), fed by `src/lib/mockRaceData.js` with no network calls, for offline dev/demos. The real-API version of that story (`?story=true`) has been removed. Screens 1–4 from `frontend-plan.md` are not built as separate screens.
 
 ## Mobile parity (applies to every change)
 - Every UI change, animation, and scroll effect must feel the same on phone as on desktop. Not a reduced version, the same experience adapted to the screen.

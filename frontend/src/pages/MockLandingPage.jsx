@@ -64,7 +64,7 @@ function buildScenes({ selectedRace, onSelectRace, pitStrategy, onChangeStrategy
 /**
  * The landing story as it ran before the real-backend wiring, fed entirely by
  * `src/lib/mockRaceData.js` with no network calls. Mounted by <App> only when the URL
- * has `?mock=true`, for offline dev and demos; the default is <LandingPage>.
+ * has `?mock=true`, for offline dev and demos; the default is the Pit Wall.
  *
  * The scenes in `components/landing/mock/` are frozen copies of that pre-wiring flow, so
  * changes to the real scenes don't carry over here.
