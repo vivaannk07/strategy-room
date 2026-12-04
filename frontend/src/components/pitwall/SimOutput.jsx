@@ -1,0 +1,398 @@
+import PositionChart from '../landing/PositionChart'
+import RequestError from '../landing/RequestError'
+import { isRetryable } from '../../lib/api'
+import {
+  COMPOUNDS,
+  MONTE_CARLO_RUNS,
+  engineersRead,
+  finishRows,
+  formatDelta,
+  formatRaceTime,
+  likeliestFinish,
+  simDelta,
+  simSpread,
+  simulationErrorMessage,
+  surname,
+  withinModelNoise,
+} from '../../lib/raceData'
+
+/**
+ * The simulation readout, as the desktop right column / phone Trace panel (`SimOutput`)
+ * and the phone Strategy tab's summary card (`SimSummaryCard`).
+ *
+ * Both take `sim`, built by PitWallPage:
+ *   - `shown`   `{ data, run }` — the last result and the run that produced it (`run` holds
+ *               the race detail and driver as they were when RUN was pressed), or null
+ *   - `running` a request is in flight
+ *   - `stale`   the editor no longer matches the shown result's request
+ *   - `error`   the latest request's error, or null
+ *   - `retry`   re-sends the latest request
+ */
+
+// Literal class names so Tailwind can see them.
+const TYRE_TEXT = { soft: 'text-tyre-soft', medium: 'text-tyre-medium', hard: 'text-tyre-hard' }
+
+const TIER_TILE = {
+  1: { text: 'TIER 1 · DRIVER FIT', className: 'text-purple' },
+  2: { text: 'TIER 2 · TEAM-MATE', className: 'text-text' },
+  3: { text: 'TIER 3 · FIELD ~', className: 'text-yellow' },
+  4: { text: 'TIER 4 · GENERIC ~', className: 'text-yellow' },
+}
+
+function StatusBadge({ sim }) {
+  if (sim.running) {
+    return <span className="bg-line-2 px-1.5 py-0.5 font-mono text-[10px] text-text">RUNNING…</span>
+  }
+  // An error replaces the result on screen, so there's nothing stale left to flag.
+  if (sim.stale && sim.shown && !sim.error) {
+    return <span className="bg-yellow px-1.5 py-0.5 font-mono text-[10px] text-bg">STALE · RUN AGAIN</span>
+  }
+  return null
+}
+
+/** Idle, running-with-nothing-yet and error states, shared by both shapes. */
+function SimStatus({ sim, onChangeRace }) {
+  if (sim.error?.code === 'unsupported_conditions') {
+    return (
+      <div className="py-2">
+        <p className="text-sm text-accent-text">{simulationErrorMessage(sim.error, '').trim()}</p>
+        <button
+          type="button"
+          onClick={onChangeRace}
+          className="mt-3 min-h-11 border border-line-2 bg-panel-2 px-4 text-sm font-semibold active:border-muted"
+        >
+          Change race
+        </button>
+      </div>
+    )
+  }
+  if (sim.error) {
+    return (
+      <RequestError
+        className="py-2"
+        message={sim.error.message}
+        onRetry={isRetryable(sim.error) ? sim.retry : undefined}
+      />
+    )
+  }
+  return (
+    <p className="font-mono text-xs text-muted">
+      {sim.running
+        ? `Running ${MONTE_CARLO_RUNS} simulations…`
+        : `Press RUN to simulate this strategy ${MONTE_CARLO_RUNS} times.`}
+    </p>
+  )
+}
+
+/** Whose result this is — matters most once it's stale and the editor has moved on. */
+function runLabel(run) {
+  const stops = run.request.strategy.length
+  return `${surname(run.driver.driver_name)} · ${stops} stop${stops === 1 ? '' : 's'} · ${run.race.season} R${String(run.race.round).padStart(2, '0')}`
+}
+
+/** The headline: Δ vs the real race, or for a retirement the likeliest position. */
+function Headline({ data, run, size }) {
+  const delta = simDelta(data)
+  const big = size === 'lg' ? 'text-5xl leading-[1.1]' : 'text-[34px] leading-tight'
+
+  if (delta == null) {
+    const { position } = likeliestFinish(data.simulated.finish_position_distribution)
+    const lap = data.lap_by_lap.at(-1)?.lap ?? run.driver.actual_laps_completed
+    return (
+      <div>
+        {size === 'lg' && <div className="label-mono">Likeliest position at L{lap}</div>}
+        <div className={`font-mono font-bold text-text ${big}`}>P{position}</div>
+        <div className="font-mono text-xs text-text-2">
+          Retired on lap {lap} — no race time to compare.
+        </div>
+      </div>
+    )
+  }
+
+  const spread = simSpread(data)
+  // Inside the run-to-run scatter, a sign isn't a result: no green, no red.
+  const noise = withinModelNoise(data)
+  const tone = noise
+    ? 'text-text-2'
+    : Math.round(delta * 10) < 0
+      ? 'text-green'
+      : Math.round(delta * 10) > 0
+        ? 'text-accent-text'
+        : 'text-text'
+  return (
+    <div>
+      {size === 'lg' && <div className="label-mono">Δ vs actual (median)</div>}
+      <div className="flex flex-wrap items-baseline gap-x-3">
+        <span className={`font-mono font-bold ${big} ${tone}`}>{formatDelta(delta)}</span>
+        {noise && (
+          <span className="border border-line-2 px-1.5 py-0.5 font-mono text-[10px] tracking-[0.1em] text-text-2">
+            WITHIN MODEL NOISE
+          </span>
+        )}
+      </div>
+      <div className="font-mono text-xs text-text-2">
+        P10 {formatDelta(spread.p10)} · P90 {formatDelta(spread.p90)}
+      </div>
+    </div>
+  )
+}
+
+function Tile({ label, children, className = 'text-[22px]' }) {
+  return (
+    <div className="bg-panel-2 p-3">
+      <div className="label-mono">{label}</div>
+      <div className={`font-mono font-bold ${className}`}>{children}</div>
+    </div>
+  )
+}
+
+/** The caveats api-contract.md asks for, one line each. */
+function caveats(pace, run) {
+  const nameOf = (id) => {
+    const driver = run.race.drivers.find((d) => d.driver_id === id)
+    return driver ? surname(driver.driver_name) : id
+  }
+  const self = surname(run.driver.driver_name)
+  const lines = []
+  if (pace.tier === 2) {
+    const why = run.driver.actual_laps_completed < run.race.total_laps
+      ? `${self} retired on lap ${run.driver.actual_laps_completed}`
+      : `${self}'s own laps couldn't be fitted`
+    lines.push({ text: `Modelled from ${nameOf(pace.source_driver_id)}'s tyre wear — ${why}.`, tone: 'text-text-2' })
+  }
+  if (pace.tier === 3) {
+    lines.push({ text: 'Approximate — the field median for this race, not this car.', tone: 'text-yellow' })
+  }
+  if (pace.tier === 4) {
+    lines.push({ text: "Approximate — the generic compound table; this race couldn't be fitted.", tone: 'text-yellow' })
+  }
+  if (pace.degradation_floored) {
+    lines.push({
+      text: `At least ${pace.degradation_per_lap.toFixed(3)} s/lap — the fit came back flatter than any tyre behaves, so this is a floor, not a measurement.`,
+      tone: 'text-yellow',
+    })
+  }
+  if (pace.beyond_evidence) {
+    lines.push({
+      text: `Extrapolated — your longest stint (${pace.hypothetical_max_tire_age} laps) is longer than anyone ran here (${pace.max_observed_stint_laps}).`,
+      tone: 'text-yellow',
+    })
+  }
+  return lines
+}
+
+function TyreModel({ pace, run }) {
+  const lines = caveats(pace, run)
+  return (
+    <div className="border-t border-line pt-3.5">
+      <div className="label-mono mb-2.5">Tyre model</div>
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-2 font-mono text-xs">
+        <span className="text-muted">Degradation (fitted)</span>
+        <span>
+          {pace.degradation_floored ? '≥ ' : ''}
+          {pace.degradation_per_lap.toFixed(3)} s/lap
+        </span>
+        <span className="text-muted">Fuel effect</span>
+        <span>−{pace.fuel_effect_per_lap.toFixed(3)} s/lap</span>
+        <span className="text-muted">Longest real stint</span>
+        <span>{pace.max_observed_stint_laps} laps</span>
+        <span className="text-muted">Your longest stint</span>
+        <span className={pace.beyond_evidence ? 'text-yellow' : ''}>{pace.hypothetical_max_tire_age} laps</span>
+        {COMPOUNDS.map((compound) => (
+          <span key={compound.id} className="contents">
+            <span className={TYRE_TEXT[compound.id]}>{compound.label}</span>
+            <span>
+              {compound.ratio.toFixed(1)}×
+              {compound.freshOffset === 0
+                ? ' · baseline'
+                : ` · ${compound.freshOffset < 0 ? '−' : '+'}${Math.abs(compound.freshOffset).toFixed(2)}s fresh`}
+            </span>
+          </span>
+        ))}
+      </div>
+      {lines.length > 0 && (
+        <ul className="mt-3 space-y-1.5 font-mono text-[11px] leading-snug">
+          {lines.map((line) => (
+            <li key={line.text} className={line.tone}>
+              {line.text}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+function ResultBody({ data, run }) {
+  const distribution = data.simulated.finish_position_distribution
+  const likeliest = likeliestFinish(distribution)
+  const retired = data.baseline_time_seconds == null
+  const lastLap = data.lap_by_lap.at(-1)?.lap
+  const neutralised = data.simulated.neutralized_laps ?? []
+  const rows = data.lap_by_lap.map((row) => ({
+    lap: row.lap,
+    actual_position: row.actual_position || null,
+    hypothetical_position: row.hypothetical_position || null,
+  }))
+  const tier = TIER_TILE[data.pace_model.tier] ?? TIER_TILE[4]
+
+  return (
+    <>
+      <Headline data={data} run={run} size="lg" />
+
+      <div className="grid grid-cols-2 gap-px border border-line bg-line">
+        <Tile label={retired ? `Position at L${lastLap}` : 'Finish'}>
+          P{likeliest.position}
+          <span className="ml-1.5 text-xs font-normal text-text-2">{Math.round(likeliest.share * 100)}%</span>
+        </Tile>
+        <Tile label={retired ? `Time to L${lastLap}` : 'Race time'}>
+          {formatRaceTime(data.simulated.median_time_seconds)}
+        </Tile>
+        <Tile label="Neutralised laps" className="text-sm leading-snug break-words">
+          {neutralised.length ? neutralised.map((lap) => `L${lap}`).join(' ') : 'none'}
+        </Tile>
+        <Tile label="Tyre model" className={`text-sm leading-snug ${tier.className}`}>
+          {tier.text}
+        </Tile>
+      </div>
+
+      <div>
+        <div className="label-mono mb-2.5">Finish position distribution</div>
+        {finishRows(distribution).map((row) => (
+          <div
+            key={row.position}
+            className="mb-2 grid grid-cols-[32px_minmax(0,1fr)_44px] items-center gap-2"
+          >
+            <span className="font-mono text-[13px] font-bold">P{row.position}</span>
+            <div className="h-3.5 bg-control">
+              <div
+                className={`h-full origin-left ${row.likeliest ? 'bg-purple' : 'bg-[#6B6F78]'}`}
+                style={{ transform: `scaleX(${row.share})` }}
+              />
+            </div>
+            <span className="text-right font-mono text-xs text-text-2">{Math.round(row.share * 100)}%</span>
+          </div>
+        ))}
+      </div>
+
+      <div className="border-t border-line pt-3.5">
+        <div className="label-mono mb-1.5">Engineer's read</div>
+        <p className="text-[15px] leading-[1.45]">
+          {engineersRead(data, run.driver, run.request.strategy.length)}
+        </p>
+      </div>
+
+      <TyreModel pace={data.pace_model} run={run} />
+
+      <div className="border-t border-line pt-3.5">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <span className="label-mono">Position by lap</span>
+          <span className="flex gap-3 font-mono text-[11px] text-text-2">
+            <span>
+              <span aria-hidden="true" className="mr-1 inline-block h-0.5 w-3.5 bg-[#8A9099] align-middle" />
+              ACTUAL
+            </span>
+            <span>
+              <span aria-hidden="true" className="mr-1 inline-block h-0.5 w-3.5 bg-accent align-middle" />
+              YOUR CALL
+            </span>
+          </span>
+        </div>
+        <div className="h-32">
+          <PositionChart
+            rows={rows}
+            series={['actual', 'hypothetical']}
+            theme="pitwall"
+            ariaLabel="Track position by lap, actual versus your call (median run)"
+          />
+        </div>
+      </div>
+    </>
+  )
+}
+
+/** The full readout: desktop right column, phone Trace tab. */
+export default function SimOutput({ sim, onChangeRace, className = '' }) {
+  return (
+    <section
+      aria-label="Simulation output"
+      aria-busy={sim.running}
+      className={`flex flex-col gap-[18px] bg-panel px-[22px] py-5 ${className}`}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="label-mono">Sim output · {MONTE_CARLO_RUNS} runs</h2>
+        <StatusBadge sim={sim} />
+      </div>
+      {sim.shown && !sim.error ? (
+        <>
+          <p className="-mt-3 font-mono text-[11px] text-muted">{runLabel(sim.shown.run)}</p>
+          <div
+            className={`flex flex-col gap-[18px] transition-opacity duration-200 ${
+              sim.stale || sim.running ? 'opacity-45' : ''
+            }`}
+          >
+            <ResultBody data={sim.shown.data} run={sim.shown.run} />
+          </div>
+        </>
+      ) : (
+        <SimStatus sim={sim} onChangeRace={onChangeRace} />
+      )}
+    </section>
+  )
+}
+
+/** The phone Strategy tab's summary: headline, spread and the distribution as one bar. */
+export function SimSummaryCard({ sim, onChangeRace, onFullReadout }) {
+  const data = sim.shown?.data
+  const rows = data ? finishRows(data.simulated.finish_position_distribution, 3) : []
+
+  return (
+    <section
+      aria-label="Simulation summary"
+      aria-busy={sim.running}
+      className="border border-line bg-panel p-3"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="label-mono">Sim · {MONTE_CARLO_RUNS} runs</h2>
+        <StatusBadge sim={sim} />
+      </div>
+      {data && !sim.error ? (
+        <>
+          <p className="mt-0.5 font-mono text-[10px] text-muted">{runLabel(sim.shown.run)}</p>
+          <div
+            className={`mt-1 transition-opacity duration-200 ${sim.stale || sim.running ? 'opacity-45' : ''}`}
+          >
+            <Headline data={data} run={sim.shown.run} size="sm" />
+            <div className="mt-2 flex h-2.5 gap-1" aria-hidden="true">
+              {rows.map((row) => (
+                <div
+                  key={row.position}
+                  style={{ flexGrow: row.share, flexBasis: 0 }}
+                  className={row.likeliest ? 'bg-purple' : 'bg-[#6B6F78]'}
+                />
+              ))}
+            </div>
+            <div className="mt-1 flex justify-between font-mono text-[11px] text-text-2">
+              {rows.map((row) => (
+                <span key={row.position}>
+                  P{row.position} {Math.round(row.share * 100)}%
+                </span>
+              ))}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onFullReadout}
+            className="mt-2 min-h-11 w-full border border-line-2 font-mono text-[11px] tracking-[0.1em] text-text-2 active:bg-panel-2"
+          >
+            FULL READOUT ▸
+          </button>
+        </>
+      ) : (
+        <div className="mt-2">
+          <SimStatus sim={sim} onChangeRace={onChangeRace} />
+        </div>
+      )}
+    </section>
+  )
+}

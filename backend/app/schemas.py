@@ -58,6 +58,8 @@ class RaceDetail(RaceSummary):
     # Derived from the winner's lap count — Jolpica has no total_laps field.
     total_laps: int
     drivers: list[RaceDriver]
+    # SC/VSC laps detected by the race's pace model; [] until the race has been fitted.
+    neutralized_laps: list[int] = Field(default_factory=list)
 
 
 class DriverLap(BaseModel):
@@ -86,6 +88,14 @@ class SimulationRequest(BaseModel):
     num_simulations: int = Field(500, ge=1, le=5000)
 
 
+class ControlSummary(BaseModel):
+    """The driver's real stop laps, all on medium, simulated with the same settings."""
+
+    median_time_seconds: float
+    p10_time_seconds: float
+    p90_time_seconds: float
+
+
 class SimulationSummary(BaseModel):
     mean_time_seconds: float
     median_time_seconds: float
@@ -93,11 +103,15 @@ class SimulationSummary(BaseModel):
     p10_time_seconds: float
     p90_time_seconds: float
     # Real SC/VSC laps of this race replayed in every run (Step 5), and how many of the
-    # submitted stops fall on one and so get the safety-car pit discount.
+    # submitted stops fall on one and so are priced at this race's under-SC stop cost.
     neutralized_laps: list[int]
-    stops_under_neutralisation: int
+    stops_under_neutralization: int
     # null when the driver has no baseline race time (retirement).
     delta_vs_actual_seconds: float | None
+    # Median minus control median. The model's own bias cancels between two model runs,
+    # so this is the number that measures the strategy change.
+    delta_vs_control_seconds: float
+    control: ControlSummary
     # Finish position -> how many of the num_simulations runs ended there.
     # Serializes with string keys, e.g. {"1": 412}.
     finish_position_distribution: dict[int, int]
@@ -107,6 +121,9 @@ class LapComparison(BaseModel):
     lap: int
     hypothetical_position: int
     actual_position: int
+    # Median run's lap time (pit penalty included) and the recorded one.
+    hypothetical_lap_time_seconds: float | None
+    actual_lap_time_seconds: float | None
 
 
 class PaceModelInfo(BaseModel):

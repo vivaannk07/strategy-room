@@ -20,10 +20,10 @@ const TYRE_CLASSES = {
 // Grey for every stint with no known compound: all of the actual race, and both opening stints.
 const UNKNOWN_STINT = 'bg-[#3A3F47]'
 
-/** Lap-ruler ticks: 1, every tenth lap, and the last lap. */
+/** Lap-ruler ticks: 1, every tenth lap, and the last lap — minus a tenth too close to it. */
 function rulerTicks(totalLaps) {
   const ticks = [1]
-  for (let lap = 10; lap < totalLaps; lap += 10) ticks.push(lap)
+  for (let lap = 10; lap <= totalLaps - 5; lap += 10) ticks.push(lap)
   if (totalLaps > 1) ticks.push(totalLaps)
   return ticks
 }

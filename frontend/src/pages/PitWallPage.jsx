@@ -1,20 +1,27 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { AnimatePresence, MotionConfig, motion } from 'framer-motion'
 import ClassificationTower from '../components/pitwall/ClassificationTower'
 import { Header, PhoneHeader } from '../components/pitwall/Header'
 import MobileTabs from '../components/pitwall/MobileTabs'
+import LapTimeTrace from '../components/pitwall/LapTimeTrace'
+import LapTimingGrid from '../components/pitwall/LapTimingGrid'
 import PlaceholderPanel from '../components/pitwall/PlaceholderPanel'
+import RaceControl from '../components/pitwall/RaceControl'
 import RacePicker from '../components/pitwall/RacePicker'
+import SimOutput, { SimSummaryCard } from '../components/pitwall/SimOutput'
 import StrategyEditor from '../components/pitwall/StrategyEditor'
 import RequestError from '../components/landing/RequestError'
-import { fetchRaceDetail, fetchRaces, isRetryable } from '../lib/api'
-import { initialStops } from '../lib/raceData'
+import { fetchDriverLaps, fetchRaceDetail, fetchRaces, isRetryable, runSimulation } from '../lib/api'
+import { MONTE_CARLO_RUNS, initialStops, toStrategy } from '../lib/raceData'
 import { useApiResource } from '../lib/useApiResource'
 import { useMedia } from '../lib/useMedia'
 
 // Loaders for `useApiResource`, at module scope so they're stable.
 const loadRaces = (_params, signal) => fetchRaces({ signal })
 const loadRaceDetail = ({ season, round }, signal) => fetchRaceDetail({ season, round, signal })
+const loadSimulation = (request, signal) => runSimulation({ ...request, signal })
+const loadDriverLaps = ({ season, round, driverId }, signal) =>
+  fetchDriverLaps({ season, round, driverId, signal })
 
 const PHONE_QUERY = '(max-width: 767.98px)'
 
@@ -44,7 +51,8 @@ function Pending({ races, raceDetail }) {
 
 /**
  * The Pit Wall: one screen with the race's classification, the selected driver's strategy
- * and (in later batches) the trace, timing and simulation panels.
+ * and its simulation, the recorded lap trace and timing, and race control. The track map
+ * comes later.
  *
  * Opens on the most recent cached race and its winner so the wall is never empty.
  */
@@ -74,11 +82,70 @@ export default function PitWallPage() {
     edited.key === strategyKey ? edited.stops : driver ? initialStops(driver, race.total_laps) : []
   const setStops = (next) => setEdited({ key: strategyKey, stops: next })
 
-  // ponytail: always dry until the RUN batch turns a 409 into 'mixed'.
-  const conditions = 'dry'
+  // The simulation only runs on RUN. `run` is the request that was sent plus the race and
+  // driver it was for, so a result can still be read once the editor has moved on.
+  const currentRequest =
+    race && driver
+      ? {
+          season: race.season,
+          round: race.round,
+          driverId: driver.driver_id,
+          strategy: toStrategy(stops),
+          numSimulations: MONTE_CARLO_RUNS,
+        }
+      : null
+  const [run, setRun] = useState(null)
+  const simulation = useApiResource(run?.request ?? null, loadSimulation)
+
+  // The last result stays on screen through later runs and edits. Kept by adjusting state
+  // during render, React's pattern for remembering a previous value without an effect.
+  const [shown, setShown] = useState(null)
+  if (simulation.status === 'ready' && shown?.data !== simulation.data) {
+    setShown({ data: simulation.data, run })
+  }
+
+  const sameRequest = (a, b) => a != null && b != null && JSON.stringify(a) === JSON.stringify(b)
+  // An error belongs to the race it was for; picking another race clears it.
+  const error =
+    simulation.status === 'error' &&
+    run.request.season === race?.season &&
+    run.request.round === race?.round
+      ? simulation.error
+      : null
+  const conditions = error?.code === 'unsupported_conditions' ? 'mixed' : 'dry'
+  const driverLaps = useApiResource(
+    race && driver && { season: race.season, round: race.round, driverId: driver.driver_id },
+    loadDriverLaps,
+  )
+  // Race control reads neutralised laps off the last result, stale or not, as long as it
+  // was for this race — they're a property of the race, not of the driver or the stops.
+  const raceResult =
+    shown && shown.data.season === race?.season && shown.data.round === race?.round
+      ? shown.data
+      : null
+
+  const sim = {
+    shown,
+    running: simulation.status === 'loading',
+    stale: shown != null && !sameRequest(shown.run.request, currentRequest),
+    error,
+    retry: simulation.retry,
+  }
+
+  const runSim = () => {
+    if (!currentRequest) return
+    // Pressing RUN on an unchanged strategy re-runs it rather than doing nothing.
+    if (sameRequest(run?.request, currentRequest)) simulation.retry()
+    else setRun({ request: currentRequest, race, driver })
+  }
 
   const [pickerOpen, setPickerOpen] = useState(false)
-  const [tab, setTab] = useState('strategy')
+  const [tab, setTabState] = useState('strategy')
+  const phoneMain = useRef(null)
+  const setTab = (next) => {
+    setTabState(next)
+    phoneMain.current?.scrollTo(0, 0)
+  }
 
   const selectRace = (next) => {
     setPickedRace(next)
@@ -123,6 +190,7 @@ export default function PitWallPage() {
     totalLaps: race?.total_laps ?? null,
     conditions,
     onChangeRace: () => setPickerOpen(true),
+    run: { onRun: runSim, running: sim.running, disabled: !currentRequest || conditions === 'mixed' },
   }
 
   const picker = (
@@ -146,16 +214,26 @@ export default function PitWallPage() {
       strategy: (
         <div className="flex flex-col gap-3.5 px-4 py-3.5">
           <section aria-label="Strategy">{strategy(true)}</section>
-          <PlaceholderPanel label="Sim · 500 runs" className="border border-line px-3! py-3!" />
+          <SimSummaryCard
+            sim={sim}
+            onChangeRace={() => setPickerOpen(true)}
+            onFullReadout={() => setTab('trace')}
+          />
         </div>
       ),
       trace: (
         <div className="flex flex-col gap-px bg-line">
-          <PlaceholderPanel label="Lap time trace" className="min-h-[200px] px-4!" />
-          <PlaceholderPanel label="Position by lap" className="min-h-[140px] px-4!" />
-          <PlaceholderPanel label="Track map" className="min-h-[240px] px-4!" />
-          <PlaceholderPanel label="Race control" className="min-h-[160px] px-4!" />
-          <PlaceholderPanel label="Lap timing" className="min-h-[140px] px-4!" />
+          <SimOutput sim={sim} onChangeRace={() => setPickerOpen(true)} className="px-4!" />
+          {race && driver ? (
+            <>
+              <LapTimeTrace driver={driver} laps={driverLaps} />
+              <PlaceholderPanel label="Track map" className="min-h-[240px] px-4!" />
+              <RaceControl race={race} driver={driver} result={raceResult} />
+              <LapTimingGrid driver={driver} laps={driverLaps} />
+            </>
+          ) : (
+            <div className="bg-panel">{pending}</div>
+          )}
         </div>
       ),
     }
@@ -164,7 +242,7 @@ export default function PitWallPage() {
       <MotionConfig reducedMotion="user">
         <div className="safe-px flex h-dvh flex-col bg-bg font-display text-text">
           <PhoneHeader {...headerProps} />
-          <main className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <main ref={phoneMain} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
             <AnimatePresence mode="wait" initial={false}>
               <motion.div
                 key={tab}
@@ -198,17 +276,29 @@ export default function PitWallPage() {
             <section aria-label="Strategy" className="bg-panel px-6 py-5">
               {strategy(false)}
             </section>
-            <PlaceholderPanel label="Lap time trace" className="min-h-[260px]" />
-            <div className="flex flex-wrap gap-px">
-              <PlaceholderPanel label="Track map" className="min-h-[300px] flex-[3_1_380px]" />
-              <PlaceholderPanel label="Race control" className="min-h-[300px] flex-[2_1_260px]" />
-            </div>
-            <PlaceholderPanel label="Lap timing" className="min-h-[140px]" />
+            {race && driver ? (
+              <>
+                <LapTimeTrace driver={driver} laps={driverLaps} />
+                <div className="flex flex-wrap gap-px">
+                  <PlaceholderPanel label="Track map" className="min-h-[300px] flex-[3_1_300px]" />
+                  <RaceControl
+                    race={race}
+                    driver={driver}
+                    result={raceResult}
+                    className="flex-[2_1_240px]"
+                  />
+                </div>
+                <LapTimingGrid driver={driver} laps={driverLaps} />
+              </>
+            ) : (
+              <div className="bg-panel">{pending}</div>
+            )}
           </div>
 
-          <PlaceholderPanel
-            label="Sim output · 500 runs"
-            className="min-h-[400px] md:col-span-2 lg:col-span-1"
+          <SimOutput
+            sim={sim}
+            onChangeRace={() => setPickerOpen(true)}
+            className="md:col-span-2 lg:col-span-1"
           />
         </main>
         {picker}

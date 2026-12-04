@@ -13,27 +13,46 @@ import { compoundById } from '../../lib/raceData'
 export const ACTUAL_COLOR = '#a3a3a3'
 export const HYPOTHETICAL_COLOR = '#ef4444'
 
-// Axis labels are 10px text, which needs the full 4.5:1 against the panel —
-// neutral-400, the same floor the surrounding HTML labels use. It lands on the
-// same grey as ACTUAL_COLOR through the palette, not through any relation to it.
-const AXIS_TEXT = '#a3a3a3'
+/**
+ * Colours per surface. `story` is the scroll story's neutral palette; `pitwall` uses the
+ * Pit Wall tokens (design/pit-wall/DESIGN-SPEC.md). Axis labels are 10px text, so each
+ * theme's `axis` clears 4.5:1 against its panel.
+ */
+const THEMES = {
+  story: {
+    actual: ACTUAL_COLOR,
+    hypothetical: HYPOTHETICAL_COLOR,
+    grid: '#262626',
+    axis: '#a3a3a3',
+    cursor: '#525252',
+    dotStroke: '#0a0a0a',
+    tooltip: 'rounded-lg border border-neutral-700 bg-neutral-950/95',
+  },
+  pitwall: {
+    actual: '#8A9099',
+    hypothetical: '#FF3B30',
+    grid: '#22262D',
+    axis: '#9AA0A8',
+    cursor: '#5A606A',
+    dotStroke: '#0A0B0D',
+    tooltip: 'border border-line-2 bg-panel font-mono',
+  },
+}
 
 /**
- * The two sides of the comparison, each drawn in its own panel. Both read the same
- * `rows`, so only the key, the styling and the stop markers differ.
+ * The two sides of the comparison. Both read the same `rows`, so only the key, the
+ * styling and the stop markers differ.
  */
 const SERIES = {
   actual: {
     dataKey: 'actual_position',
-    color: ACTUAL_COLOR,
     strokeWidth: 1.5,
     // The real stops carry no compound — nothing publishes what the car fitted —
     // so they're marked in the line's own grey.
-    stopColor: () => ACTUAL_COLOR,
+    stopColor: (_stop, theme) => theme.actual,
   },
   hypothetical: {
     dataKey: 'hypothetical_position',
-    color: HYPOTHETICAL_COLOR,
     strokeWidth: 2,
     // The hypothetical stops do, so each is marked in the colour of the tyre
     // going on rather than the line's red.
@@ -66,20 +85,20 @@ function lapTicks(rows) {
  * triggered — which is the point of syncing them. The row carries both positions
  * regardless of which line this chart draws.
  */
-function PositionTooltip({ active, payload }) {
+function PositionTooltip({ active, payload, theme }) {
   if (!active || !payload?.length) return null
 
   const row = payload[0].payload
   return (
-    <div className="rounded-lg border border-neutral-700 bg-neutral-950/95 px-3 py-2 text-left">
+    <div className={`${theme.tooltip} px-3 py-2 text-left`}>
       <p className="text-xs font-medium text-neutral-100">Lap {row.lap}</p>
       {row.hypothetical_position != null && (
-        <p className="mt-1 text-[0.7rem] tabular-nums" style={{ color: HYPOTHETICAL_COLOR }}>
+        <p className="mt-1 text-[0.7rem] tabular-nums" style={{ color: theme.hypothetical }}>
           Your call · P{row.hypothetical_position}
         </p>
       )}
       {row.actual_position != null && (
-        <p className="text-[0.7rem] tabular-nums" style={{ color: ACTUAL_COLOR }}>
+        <p className="text-[0.7rem] tabular-nums" style={{ color: theme.actual }}>
           Actual · P{row.actual_position}
         </p>
       )}
@@ -99,14 +118,25 @@ function PositionTooltip({ active, payload }) {
  *
  * @param {Array} rows      `[{ lap, hypothetical_position, actual_position }]`, with a
  *                          position of 0 (no timing recorded) as null.
- * @param {string} series   Which side to draw — `actual` or `hypothetical`.
- * @param {Array} stops     That side's stops, marked on the lap axis. The real ones are
- *                          `[{ stop, lap, duration_seconds }]`, the hypothetical
+ * @param {string|Array} series  Which side to draw — `actual` or `hypothetical` — or
+ *                          both, as an array, on one plot (the Pit Wall's mini chart).
+ * @param {Array} stops     The first side's stops, marked on the lap axis. The real ones
+ *                          are `[{ stop, lap, duration_seconds }]`, the hypothetical
  *                          `[{ lap, compound_in }]`.
  * @param {string} syncId   Shared by both panels to sync the hover.
+ * @param {string} theme    `story` (default) or `pitwall`.
  */
-export default function PositionChart({ rows, series, stops, syncId, ariaLabel }) {
-  const { dataKey, color, strokeWidth, stopColor } = SERIES[series]
+export default function PositionChart({
+  rows,
+  series,
+  stops = [],
+  syncId,
+  ariaLabel,
+  theme: themeName = 'story',
+}) {
+  const theme = THEMES[themeName]
+  const sides = [series].flat()
+  const { stopColor } = SERIES[sides[0]]
   const deepest = Math.max(
     1,
     ...rows.flatMap((row) => [row.hypothetical_position, row.actual_position]),
@@ -121,15 +151,15 @@ export default function PositionChart({ rows, series, stops, syncId, ariaLabel }
           syncId={syncId}
           margin={{ top: 16, right: 10, bottom: 0, left: 0 }}
         >
-          <CartesianGrid stroke="#262626" strokeDasharray="2 4" vertical={false} />
+          <CartesianGrid stroke={theme.grid} strokeDasharray="2 4" vertical={false} />
           <XAxis
             dataKey="lap"
             type="number"
             domain={['dataMin', 'dataMax']}
             ticks={lapTicks(rows)}
-            tick={{ fill: AXIS_TEXT, fontSize: 10 }}
+            tick={{ fill: theme.axis, fontSize: 10 }}
             tickLine={false}
-            axisLine={{ stroke: '#262626' }}
+            axisLine={{ stroke: theme.grid }}
           />
           <YAxis
             reversed
@@ -137,14 +167,14 @@ export default function PositionChart({ rows, series, stops, syncId, ariaLabel }
             ticks={positionTicks}
             allowDecimals={false}
             tickFormatter={(value) => `P${value}`}
-            tick={{ fill: AXIS_TEXT, fontSize: 10 }}
+            tick={{ fill: theme.axis, fontSize: 10 }}
             tickLine={false}
             axisLine={false}
             width={28}
           />
           <Tooltip
-            content={<PositionTooltip />}
-            cursor={{ stroke: '#525252', strokeDasharray: '3 3' }}
+            content={<PositionTooltip theme={theme} />}
+            cursor={{ stroke: theme.cursor, strokeDasharray: '3 3' }}
           />
 
           {/* Only this side's stops land here, so each panel has its top edge free
@@ -155,28 +185,32 @@ export default function PositionChart({ rows, series, stops, syncId, ariaLabel }
             <ReferenceLine
               key={stop.lap}
               x={stop.lap}
-              stroke={stopColor(stop)}
+              stroke={stopColor(stop, theme)}
               strokeOpacity={0.6}
               strokeDasharray="2 3"
               label={{
                 value: `L${stop.lap}`,
                 position: 'top',
-                fill: stopColor(stop),
+                fill: stopColor(stop, theme),
                 fontSize: 10,
               }}
             />
           ))}
 
-          {/* Animation off, for the same reason as <LapPaceChart>: scenes mount hidden. */}
-          <Line
-            type="stepAfter"
-            dataKey={dataKey}
-            stroke={color}
-            strokeWidth={strokeWidth}
-            dot={false}
-            isAnimationActive={false}
-            activeDot={{ r: 3, fill: color, stroke: '#0a0a0a', strokeWidth: 1.5 }}
-          />
+          {/* Animation off, for the same reason as <LapPaceChart>: scenes mount hidden.
+              Drawn in array order, so the last side paints on top. */}
+          {sides.map((side) => (
+            <Line
+              key={side}
+              type="stepAfter"
+              dataKey={SERIES[side].dataKey}
+              stroke={theme[side]}
+              strokeWidth={SERIES[side].strokeWidth}
+              dot={false}
+              isAnimationActive={false}
+              activeDot={{ r: 3, fill: theme[side], stroke: theme.dotStroke, strokeWidth: 1.5 }}
+            />
+          ))}
         </LineChart>
       </ResponsiveContainer>
     </div>

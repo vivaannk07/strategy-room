@@ -214,6 +214,13 @@ def load_race_detail(conn: psycopg.Connection, season: int, round_: int) -> Race
             )
         )
 
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT neutralized_laps FROM race_pace_models WHERE race_season = %s AND race_round = %s",
+            (season, round_),
+        )
+        fitted = cur.fetchone()
+
     # Derived on ingest from the winner's lap count; recompute if an older row lacks it.
     total_laps = rows[0][6]
     if total_laps is None:
@@ -228,6 +235,7 @@ def load_race_detail(conn: psycopg.Connection, season: int, round_: int) -> Race
         date=rows[0][5],
         total_laps=total_laps,
         drivers=drivers,
+        neutralized_laps=list(fitted[0] or []) if fitted else [],
     )
 
 

@@ -3,7 +3,7 @@
 Plain-language notes on how the "what if" engine works — written before any code so Claude Code implements this reasoning instead of inventing its own.
 
 ## Goal
-Given a real past race and a hypothetical pit strategy for one driver (different lap(s) and/or tire compound(s) than what actually happened), compute what that driver's finishing time and position would likely have been — as a range of outcomes, not a single number, because the pit-lane loss and the measured tire falloff are both uncertain and a single deterministic run can't show that.
+Given a real past race and a hypothetical pit strategy for one driver (different lap(s) and/or tire compound(s) than what actually happened), compute what that driver's finishing time and position would likely have been — as a range of outcomes, not a single number, because the pit-lane loss, the measured tire falloff and the driver's lap-to-lap pace are all uncertain and a single deterministic run can't show that.
 
 ## Inputs
 - Real race's lap-by-lap data (baseline, from `laps` table — `lap_time_seconds`, `position`)
@@ -211,9 +211,18 @@ or VSC (plus each restart lap), and every run replays them:
   real in- or out-lap), otherwise the median recorded time on that lap across cars that
   weren't pitting on it. Tire age and compound don't change how fast the field follows a
   safety car.
-- **A stop placed on a neutralised lap is discounted** by 15–18s (`SAFETY_CAR_DISCOUNT_RANGE`,
-  never below 5s of loss), because the field is slowed while the car is in the pit lane.
-  Every such stop gets it. Stops on green laps pay the full Step 2 loss.
+- **A stop placed on a neutralised lap costs what it really cost in this race.** For every
+  car that actually pitted on a neutralised lap, its in-lap plus out-lap minus the
+  non-pitting field median on those two laps is one recorded under-SC stop cost; each run
+  samples one of them. Double stops and problem stops (over 40s) are left out, as they are
+  from the green pit-loss sample. Only if nobody stopped under neutralisation in this race
+  does it fall back to a flat 15–18s off the green loss (`SAFETY_CAR_DISCOUNT_RANGE`, never
+  below 5s). Stops on green laps pay the full Step 2 loss.
+
+  The flat discount was wrong in both directions: what a stop under a safety car saves
+  depends on when in the neutralisation the car came in and where the pit lane sits
+  against the queue. Silverstone 2023's real costs were 11.5–32.7s against a flat 12.6s;
+  Australia 2024's 10.6–18.9s against a flat 5s.
 
 Why: the modeled side is green-flag pace by construction, so a sampled safety car that
 only ever discounted a stop — and never slowed a lap — made any race that really had a
@@ -224,7 +233,7 @@ all of it the VSC laps 17–18 and 57–58.
 This makes the timing of a stop against the real neutralisations a real effect in the
 result, which is exactly what strategists plan around. The response reports which laps
 were replayed (`neutralized_laps`) and how many submitted stops fall on one
-(`stops_under_neutralisation`). Detection is Step 0's best effort (`degradation-model.md`
+(`stops_under_neutralization`). Detection is Step 0's best effort (`degradation-model.md`
 Step B): a neutralisation it misses is modeled as a green lap, one it invents is replayed
 at the field's recorded pace for that lap.
 
@@ -233,19 +242,73 @@ Run Steps 1–5 end to end **~500 times** per request, re-rolling the pit-loss a
 - Mean and median total race time, and the 10th/90th percentile band
 - Distribution of finishing positions (count of runs per finishing position)
 - Delta vs. the actual real-race result — baseline is `race_results.finish_time_ms / 1000`
+- A **paired control** and the delta against it (below)
 
-There are **two** sources of run-to-run variance: the pit-loss sample (Step 2, plus the
-safety-car discount when a stop is on a neutralised lap) and degradation. The random
-safety car that used to be a third is gone — Step 5 replays the real ones. Each run
-resamples `degradation` from
+There are **three** sources of run-to-run variance: the pit-loss sample (Step 2, or the
+recorded under-SC stop cost from Step 5), degradation, and pace noise. The random safety
+car that used to be one is gone — Step 5 replays the real ones.
+
+**Pace noise.** The modeled side is a smooth line; a real stint has traffic phases, tire
+management and lap-to-lap scatter. Without this the band only reflected pit-loss and slope
+uncertainty, and only 50% of real finishing times landed inside P10–P90. Each run adds,
+to every *modeled* green lap (never a replayed neutralised lap or a recorded lap before
+the first change):
+
+- one **per-run offset**, drawn once from `Normal(0, σ_run)`, and
+- a fresh **per-lap term** from `Normal(0, σ_lap)`.
+
+Both are scaled from the driver's own fit residuals, not chosen by hand: recorded minus
+modeled time on their clean green laps (not lap 1, not in/out-laps, not neutralised, same
+one-sided trim as the base pace), in lap order, cut into blocks of
+`PACE_NOISE_BLOCK_LAPS` = 10. `σ_run` is the spread of the full blocks' means (the slow
+part of the error) and `σ_lap` the spread inside blocks. Zero-mean: it widens the band and
+leaves the point estimate alone. Fitted degradation and fuel are untouched.
+
+The block length is the one tuned number, and it was chosen on held-out races (4 cached
+dry races, classified finishers simulated on their own stop laps, all medium):
+
+| | All drivers: share in P10–P90 | Mean abs delta |
+|---|---|---|
+| No pace noise | 50% | 9.4s |
+| Tuned on Silverstone+Spa (picked 15) → tested on Australia+Monza | 77% | 10.9s |
+| Tuned on Australia+Monza (picked 20) → tested on Silverstone+Spa | 66% | 7.9s |
+| Committed value, 10 (all 4 races; in-sample) | 81% | 9.4s |
+
+Coverage is flat from 5 to 15 laps and drops by 20, and with 35 drivers per half one
+driver is about 3 points of coverage, so the held-out picks are mostly noise. 10 sits in
+the middle of that flat range on both halves. Read the held-out 66–77% as the honest
+number. Pace noise doesn't move the mean abs delta; what's left of it is real bias:
+penalties, problem stops, and Australia running about 14s fast.
+
+Each run also resamples `degradation` from
 `Normal(derived, stderr)`, with `stderr` inflated per the Step 1 envelope and the sample
 clamped at zero (tires never get faster with age). This is what buys the model its
 honesty: a stint inside the observed range returns a tight distribution, while a wild
 extrapolation returns one that visibly spans several positions, so the chart communicates
 "we don't know" instead of asserting a confident fantasy.
 
-Return the aggregate stats, one representative lap-by-lap position series (median run) for
-the Compare view chart — don't chart all 500 runs — and the `pace_model` block (tier,
+**Paired control.** Every request also simulates the driver's *actual* stop laps, all on
+medium (the model's neutral compound), with the same settings and the same seed, and
+returns its median and P10–P90 as `control`, plus
+`delta_vs_control_seconds = median − control median`.
+
+The delta against the recorded time mixes two things: what the strategy change did, and
+how far this model sits from reality for this driver in this race. The backtest showed the
+second is several seconds even on a clean race, and around 14s in Australia 2024, as large
+as many strategy effects. Two model runs share that bias, so it cancels in the
+difference. `delta_vs_actual_seconds` stays as it was; `delta_vs_control_seconds` is the
+one that answers "was this strategy better?".
+
+One seed for both sides is common random numbers. Identical strategies produce identical
+runs and a delta of exactly 0. Pairing past that is only partial: a different strategy
+consumes the random stream differently from its first changed stop onward, so the runs
+drift apart after that. The median difference is stable (Monte Carlo error well under a
+second at 500 runs). The per-run paired spread is still wide — Sainz moving stop 1 to the
+lap-17 VSC is −4.7s at the median but faster in only 67% of paired runs. Separate random
+streams per variance source would tighten it if that spread is ever surfaced.
+
+Return the aggregate stats, one representative lap-by-lap series (median run: track position
+and lap time per lap, pit cost included) for the Compare view chart — don't chart all 500 runs — and the `pace_model` block (tier,
 derived degradation, `beyond_evidence`) so the frontend can caveat the result honestly.
 
 If the selected driver retired, `finish_time_ms` is `null` and there is no time delta to

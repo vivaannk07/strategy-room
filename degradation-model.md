@@ -104,8 +104,9 @@ unrepresentative). This is far more reliable than per-driver detection, which ca
 tell a safety car from one driver having a bad lap.
 
 Store the detected lap numbers — Step 5 of the sim replays them: on these laps the
-hypothetical driver runs the recorded neutralised pace, and a stop placed on one gets the
-safety-car pit discount. There is no random safety car.
+hypothetical driver runs the recorded neutralised pace, and a stop placed on one is priced
+from the in/out-laps of the cars that really stopped under it. There is no random safety
+car.
 
 **Traffic.** Traffic can only ever make a lap slower, never faster, so trim one-sided:
 fit, compute residuals, drop laps whose residual is more than `+1.0 s` above the

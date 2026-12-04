@@ -72,9 +72,9 @@ export const MIN_PIT_LAP = 1
  * is about the race, not the user's call, so it says so and points at a different race
  * rather than blaming the pit laps.
  */
-export function simulationErrorMessage(error) {
+export function simulationErrorMessage(error, nextStep = 'Pick a different race in scene 1.') {
   return error.code === 'unsupported_conditions'
-    ? "This race ran in wet or mixed conditions, which the tyre model can't simulate. Pick a different race in scene 1."
+    ? `This race ran in wet or mixed conditions, which the tyre model can't simulate. ${nextStep}`
     : error.message
 }
 
@@ -404,4 +404,225 @@ export function towerGap(driver, winner, totalLaps) {
   const winnerTime = winner?.actual_finish_time_seconds
   if (driver === winner || winnerTime == null) return { text: formatRaceTime(time), out: false }
   return { text: formatGap(time - winnerTime), out: false }
+}
+
+// ---------------------------------------------------------------------------
+// Pit Wall — reading a POST /api/simulate result
+// ---------------------------------------------------------------------------
+
+/**
+ * The median run's race time minus the real one, in seconds. Negative is quicker. Null
+ * when the driver has no real race time to compare against (a retirement).
+ */
+export function simDelta(result) {
+  const baseline = result.baseline_time_seconds
+  return baseline == null ? null : result.simulated.median_time_seconds - baseline
+}
+
+/** The P10 and P90 run times relative to the real race time; null with no real time. */
+export function simSpread(result) {
+  const baseline = result.baseline_time_seconds
+  if (baseline == null) return null
+  return {
+    p10: result.simulated.p10_time_seconds - baseline,
+    p90: result.simulated.p90_time_seconds - baseline,
+  }
+}
+
+/** Seconds → `−3.4s` / `+1.2s` to the tenth, with a real minus sign; `0.0s` when it rounds away. */
+export function formatDelta(seconds) {
+  const tenths = Math.round(seconds * 10) / 10
+  if (tenths === 0) return '0.0s'
+  return `${tenths < 0 ? '−' : '+'}${Math.abs(tenths).toFixed(1)}s`
+}
+
+/**
+ * Finish-position distribution as bar rows: the `limit` most common positions, in
+ * position order, each with its share of all runs. `likeliest` marks the one
+ * `likeliestFinish` picks, so the bars and the Finish tile always agree.
+ */
+export function finishRows(distribution, limit = 6) {
+  const rows = Object.entries(distribution ?? {}).map(([position, count]) => ({
+    position: Number(position),
+    count,
+  }))
+  const total = rows.reduce((sum, row) => sum + row.count, 0)
+  const { position: likeliest } = likeliestFinish(distribution)
+  return rows
+    .sort((a, b) => b.count - a.count || a.position - b.position)
+    .slice(0, limit)
+    .sort((a, b) => a.position - b.position)
+    .map((row) => ({
+      ...row,
+      share: total ? row.count / total : 0,
+      likeliest: row.position === likeliest,
+    }))
+}
+
+/**
+ * True when the median delta is smaller than half the P10–P90 band — the gain or loss is
+ * inside the run-to-run scatter, so colouring it green or red would claim too much.
+ * False with no real race time to compare against.
+ */
+export function withinModelNoise(result) {
+  const delta = simDelta(result)
+  if (delta == null) return false
+  const { p10_time_seconds: p10, p90_time_seconds: p90 } = result.simulated
+  return Math.abs(delta) < (p90 - p10) / 2
+}
+
+// ---------------------------------------------------------------------------
+// Pit Wall — timing grid and race control, from data the API already returns
+// ---------------------------------------------------------------------------
+
+/**
+ * One cell per recorded lap for the timing grid. `kind` is:
+ *   - `neutral`  lap 1, a stop's in-lap or out-lap, or a lap with no time
+ *   - `fastest`  the driver's quickest remaining lap
+ *   - `pb`       quicker than every earlier non-neutral lap — a personal best at that point
+ *   - `slower`   everything else
+ * The first clean lap is a personal best by definition: there's nothing earlier to beat.
+ */
+export function timingGridCells(laps, pitStops) {
+  const pitAffected = new Set(pitStops.flatMap((stop) => [stop.lap, stop.lap + 1]))
+  const neutral = (row) => row.lap === 1 || pitAffected.has(row.lap) || row.lap_time_seconds == null
+  const fastest = fastestLap(laps.filter((row) => !neutral(row)))
+
+  let best = Infinity
+  return laps.map((row) => {
+    const cell = { lap: row.lap, time: row.lap_time_seconds }
+    if (neutral(row)) return { ...cell, kind: 'neutral' }
+    const isPb = row.lap_time_seconds < best
+    best = Math.min(best, row.lap_time_seconds)
+    if (row.lap === fastest?.lap) return { ...cell, kind: 'fastest' }
+    return { ...cell, kind: isPb ? 'pb' : 'slower' }
+  })
+}
+
+/** Consecutive laps grouped as `[from, to]` pairs, in order. */
+function lapRangePairs(laps) {
+  const ranges = []
+  for (const lap of [...new Set(laps)].sort((a, b) => a - b)) {
+    const last = ranges.at(-1)
+    if (last && lap === last[1] + 1) last[1] = lap
+    else ranges.push([lap, lap])
+  }
+  return ranges
+}
+
+const rangeLabel = ([from, to]) => (from === to ? `L${from}` : `L${from}–${to}`)
+
+/** `[17, 18, 57, 58]` → `['L17–18', 'L57–58']`; a lone lap stays `L40`. */
+export function lapRanges(laps) {
+  return lapRangePairs(laps).map(rangeLabel)
+}
+
+/**
+ * The race-control chip. There's no flag feed, so the only thing it can report is the
+ * neutralised laps a simulation result carried — and only for the laps that result
+ * covered, which stops early for a retirement. With no result it says CLEAR, as the
+ * default, and `note` says why that's an assumption.
+ */
+export function neutralisedStatus(result, totalLaps) {
+  if (!result) {
+    return { text: 'CLEAR', tone: 'clear', note: 'Run a sim to detect neutralised laps.' }
+  }
+  const coveredTo = result.lap_by_lap.at(-1)?.lap ?? totalLaps
+  const partial = coveredTo < totalLaps ? ` TO L${coveredTo}` : ''
+  const laps = result.simulated.neutralized_laps ?? []
+  if (laps.length === 0) return { text: `CLEAR${partial}`, tone: 'clear', note: null }
+  return { text: `NEUTRALISED ${lapRanges(laps).join(' · ')}`, tone: 'neutralised', note: null }
+}
+
+const pad2 = (lap) => `L${String(lap).padStart(2, '0')}`
+const driverCode = (driver) =>
+  driver.driver_code ?? surname(driver.driver_name).slice(0, 3).toUpperCase()
+
+/**
+ * The race-control log, from the race detail and nothing else: lights out, every
+ * retirement on the lap the driver last completed (with the reason when Jolpica gives one
+ * more specific than "Retired"), the selected driver's real stops with their pit-lane
+ * time, and the neutralised laps from a simulation result when there is one. In lap order.
+ *
+ * `tone` is `clear` | `out` | `pit` | `neutralised`.
+ */
+export function raceControlLog(race, driver, neutralizedLaps = []) {
+  const rows = [{ lap: 1, order: 0, text: 'LIGHTS OUT', tone: 'clear' }]
+
+  for (const d of race.drivers) {
+    if (RUNNING_AT_FLAG.test(d.actual_status) || d.actual_position_text === 'D') continue
+    const reason = d.actual_status && d.actual_status !== 'Retired' ? ` · ${d.actual_status.toUpperCase()}` : ''
+    rows.push({ lap: d.actual_laps_completed, order: 2, text: `${driverCode(d)} RETIRED${reason}`, tone: 'out' })
+  }
+
+  if (driver) {
+    for (const stop of driver.actual_pit_stops) {
+      rows.push({
+        lap: stop.lap,
+        order: 1,
+        text: `${driverCode(driver)} PIT · ${stop.duration_seconds.toFixed(1)}s`,
+        tone: 'pit',
+      })
+    }
+  }
+
+  for (const range of lapRangePairs(neutralizedLaps)) {
+    rows.push({ lap: range[0], order: 0.5, text: `NEUTRALISED ${rangeLabel(range)}`, tone: 'neutralised' })
+  }
+
+  return rows
+    .sort((a, b) => a.lap - b.lap || a.order - b.order)
+    .map(({ lap, text, tone }) => ({ lap: pad2(lap), text, tone }))
+}
+
+/** `Carlos Sainz` → `Sainz`. */
+export function surname(driverName) {
+  return driverName.split(' ').at(-1)
+}
+
+const percent = (share) => `${Math.round(share * 100)}%`
+
+/**
+ * The Engineer's read: one sentence assembled only from numbers in the result — pace
+ * against the real race, the likeliest finish and how often, and the caveats the
+ * numbers themselves raise. Nothing here is a judgement the response doesn't carry.
+ *
+ * @param {object} result     A POST /api/simulate response.
+ * @param {object} driver     The race-detail driver the result is for.
+ * @param {number} stopCount  Stops in the strategy that was simulated.
+ */
+export function engineersRead(result, driver, stopCount) {
+  const name = surname(driver.driver_name)
+  const distribution = result.simulated.finish_position_distribution
+  const runs = Object.values(distribution).reduce((sum, count) => sum + count, 0)
+  const { position, share } = likeliestFinish(distribution)
+  const call = stopCount === 0 ? 'Your no-stop call' : `Your ${stopCount}-stop call`
+  const odds = `P${position} in ${percent(share)} of ${runs} runs`
+  const delta = simDelta(result)
+
+  let sentence
+  if (delta == null) {
+    const last = result.lap_by_lap.at(-1)
+    const lap = last?.lap ?? driver.actual_laps_completed
+    const real = last?.actual_position ? ` (P${last.actual_position} in reality)` : ''
+    sentence = `${name} retired on lap ${lap}, so there's no race time to beat; at that point ${call.toLowerCase()} has ${name} ${odds}${real}`
+  } else {
+    const tenths = Math.round(delta * 10) / 10
+    const pace =
+      tenths === 0
+        ? `matches ${name}'s real race time`
+        : `is ${Math.abs(tenths).toFixed(1)}s ${tenths < 0 ? 'quicker' : 'slower'} than ${name}'s real race`
+    const real = /^\d+$/.test(driver.actual_position_text)
+      ? ` (${name} finished P${driver.actual_position_text})`
+      : ''
+    sentence = `${call} ${pace} on the median run and finishes ${odds}${real}`
+    const spread = simSpread(result)
+    if (Math.round(spread.p10 * 10) < 0 && Math.round(spread.p90 * 10) > 0) {
+      sentence += ', but the middle 80% of runs spans both a gain and a loss'
+    }
+  }
+  if (result.pace_model.beyond_evidence) {
+    sentence += '; its longest stint runs past anything driven in this race, so that part is extrapolated'
+  }
+  return `${sentence}.`
 }

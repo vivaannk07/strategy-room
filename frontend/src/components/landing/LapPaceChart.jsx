@@ -10,9 +10,35 @@ import {
 } from 'recharts'
 import { formatLapTime } from '../../lib/raceData'
 
-// Axis labels are 10px text, which needs the full 4.5:1 against the panel —
-// neutral-400, the same floor the surrounding HTML labels use.
-const AXIS_TEXT = '#a3a3a3'
+/**
+ * Colours and line treatment per surface. `story` is the scroll story's filled area that
+ * bridges the pit laps; `pitwall` is a bare line that breaks at them, in the Pit Wall
+ * tokens. Axis and stop labels are 10px text, so each theme's label colours clear 4.5:1.
+ */
+const THEMES = {
+  story: {
+    grid: '#262626',
+    axis: '#a3a3a3',
+    cursor: '#525252',
+    stop: '#a3a3a3',
+    stopLabel: '#a3a3a3',
+    dotStroke: '#0a0a0a',
+    fill: true,
+    bridgePits: true,
+    tooltip: 'rounded-lg border border-neutral-700 bg-neutral-950/95',
+  },
+  pitwall: {
+    grid: '#22262D',
+    axis: '#9AA0A8',
+    cursor: '#5A606A',
+    stop: '#5A606A',
+    stopLabel: '#9AA0A8',
+    dotStroke: '#0A0B0D',
+    fill: false,
+    bridgePits: false,
+    tooltip: 'border border-line-2 bg-panel font-mono',
+  },
+}
 
 /** Lap ticks that stay readable at 390px: every tenth lap, plus the last one. */
 function lapTicks(laps) {
@@ -51,7 +77,7 @@ function paceTicks([min, max]) {
   return ticks
 }
 
-function PaceTooltip({ active, payload }) {
+function PaceTooltip({ active, payload, theme }) {
   if (!active || !payload?.length) return null
 
   const row = payload[0].payload
@@ -59,7 +85,7 @@ function PaceTooltip({ active, payload }) {
   const age = `${row.tire_age} lap${row.tire_age === 1 ? '' : 's'} on this set`
 
   return (
-    <div className="rounded-lg border border-neutral-700 bg-neutral-950/95 px-3 py-2 text-left">
+    <div className={`${theme.tooltip} px-3 py-2 text-left`}>
       <p className="text-xs font-medium text-neutral-100">Lap {row.lap}</p>
       {row.lap_time_seconds != null && (
         <p className="mt-0.5 text-sm text-neutral-200 tabular-nums">
@@ -68,7 +94,9 @@ function PaceTooltip({ active, payload }) {
       )}
       <p className="mt-1 text-[0.7rem] text-neutral-400">{age}</p>
       {row.is_pit_lap && (
-        <p className="mt-1 text-[0.7rem] text-red-400">Pit lap — left off the line</p>
+        <p className="mt-1 text-[0.7rem] text-red-400">
+          {theme.bridgePits ? 'Pit lap — left off the line' : 'Pit in/out lap — shown as a gap'}
+        </p>
       )}
     </div>
   )
@@ -84,8 +112,17 @@ function PaceTooltip({ active, payload }) {
  * @param {string} id       Unique per chart instance — scopes the fill gradient.
  * @param {Array} laps      Rows from `buildPaceSeries`.
  * @param {Array} stops     Actual stops, `[{ lap, duration_seconds }]` — no compound.
+ * @param {string} theme    `story` (default) or `pitwall`.
  */
-export default function LapPaceChart({ id, laps, stops, accent = '#ef4444', ariaLabel }) {
+export default function LapPaceChart({
+  id,
+  laps,
+  stops,
+  accent = '#ef4444',
+  ariaLabel,
+  theme: themeName = 'story',
+}) {
+  const theme = THEMES[themeName]
   const gradientId = `pace-fill-${id}`
   const yDomain = paceDomain(laps)
 
@@ -100,15 +137,15 @@ export default function LapPaceChart({ id, laps, stops, accent = '#ef4444', aria
             </linearGradient>
           </defs>
 
-          <CartesianGrid stroke="#262626" strokeDasharray="2 4" vertical={false} />
+          <CartesianGrid stroke={theme.grid} strokeDasharray="2 4" vertical={false} />
           <XAxis
             dataKey="lap"
             type="number"
             domain={['dataMin', 'dataMax']}
             ticks={lapTicks(laps)}
-            tick={{ fill: AXIS_TEXT, fontSize: 10 }}
+            tick={{ fill: theme.axis, fontSize: 10 }}
             tickLine={false}
-            axisLine={{ stroke: '#262626' }}
+            axisLine={{ stroke: theme.grid }}
             interval="preserveStartEnd"
           />
           <YAxis
@@ -116,14 +153,14 @@ export default function LapPaceChart({ id, laps, stops, accent = '#ef4444', aria
             allowDataOverflow
             ticks={paceTicks(yDomain)}
             tickFormatter={(value) => formatLapTime(value)}
-            tick={{ fill: AXIS_TEXT, fontSize: 10 }}
+            tick={{ fill: theme.axis, fontSize: 10 }}
             tickLine={false}
             axisLine={false}
             width={48}
           />
           <Tooltip
-            content={<PaceTooltip />}
-            cursor={{ stroke: '#525252', strokeDasharray: '3 3' }}
+            content={<PaceTooltip theme={theme} />}
+            cursor={{ stroke: theme.cursor, strokeDasharray: '3 3' }}
           />
 
           {/*
@@ -134,13 +171,13 @@ export default function LapPaceChart({ id, laps, stops, accent = '#ef4444', aria
             <ReferenceLine
               key={stop.stop}
               x={stop.lap}
-              stroke="#a3a3a3"
+              stroke={theme.stop}
               strokeOpacity={0.75}
               strokeDasharray="4 3"
               label={{
                 value: `L${stop.lap} · ${stop.duration_seconds.toFixed(1)}s`,
                 position: 'top',
-                fill: '#a3a3a3',
+                fill: theme.stopLabel,
                 fontSize: 10,
                 letterSpacing: '0.08em',
               }}
@@ -154,12 +191,12 @@ export default function LapPaceChart({ id, laps, stops, accent = '#ef4444', aria
           <Area
             type="monotone"
             dataKey="pace_seconds"
-            connectNulls
+            connectNulls={theme.bridgePits}
             stroke={accent}
-            strokeWidth={2}
-            fill={`url(#${gradientId})`}
+            strokeWidth={theme.fill ? 2 : 1.6}
+            fill={theme.fill ? `url(#${gradientId})` : 'none'}
             isAnimationActive={false}
-            activeDot={{ r: 3, fill: accent, stroke: '#0a0a0a', strokeWidth: 1.5 }}
+            activeDot={{ r: 3, fill: accent, stroke: theme.dotStroke, strokeWidth: 1.5 }}
             dot={false}
           />
         </AreaChart>

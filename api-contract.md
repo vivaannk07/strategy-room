@@ -116,10 +116,15 @@ Used to populate the Strategy Builder and as the baseline for comparison.
       "actual_laps_completed": 53,
       "actual_finish_time_seconds": 4480.727
     }
-  ]
+  ],
+  "neutralized_laps": []
 }
 ```
 
+- `neutralized_laps` — the laps the race pace model detected as run behind a safety car or
+  VSC (plus restart laps), so the UI can show race control before any simulation. `[]`
+  when the race has no pace model yet (it is fitted on the first simulate) or had no
+  neutralisation. Australia 2024 returns `[17, 18, 57, 58]`.
 - `total_laps` is derived — Jolpica has no such field. Use the winner's `Results[].laps`
   (equivalently `max(Results[].laps)`).
 - `actual_finish_time_seconds` is `Time.millis / 1000`, and is `null` for any driver with
@@ -210,8 +215,14 @@ where the number came from.
     "p10_time_seconds": 4468.9,
     "p90_time_seconds": 4483.1,
     "neutralized_laps": [],
-    "stops_under_neutralisation": 0,
+    "stops_under_neutralization": 0,
     "delta_vs_actual_seconds": -4.2,
+    "delta_vs_control_seconds": -3.1,
+    "control": {
+      "median_time_seconds": 4479.3,
+      "p10_time_seconds": 4471.0,
+      "p90_time_seconds": 4487.6
+    },
     "finish_position_distribution": {
       "1": 412,
       "2": 78,
@@ -219,8 +230,10 @@ where the number came from.
     }
   },
   "lap_by_lap": [
-    { "lap": 1, "hypothetical_position": 2, "actual_position": 2 },
-    { "lap": 2, "hypothetical_position": 2, "actual_position": 2 }
+    { "lap": 1, "hypothetical_position": 2, "actual_position": 2,
+      "hypothetical_lap_time_seconds": 87.412, "actual_lap_time_seconds": 87.412 },
+    { "lap": 2, "hypothetical_position": 2, "actual_position": 2,
+      "hypothetical_lap_time_seconds": 84.903, "actual_lap_time_seconds": 84.903 }
   ],
   "pace_model": {
     "tier": 1,
@@ -243,14 +256,27 @@ where the number came from.
   restart laps), as detected by the pace model, that the simulation replayed. On these
   laps the hypothetical driver runs the recorded neutralised pace instead of modeled tire
   pace, in every run. Empty for a race with no detected neutralisation (Monza 2024).
-- `stops_under_neutralisation` — how many of the submitted stops fall on one of those laps.
-  Each such stop gets the safety-car pit discount (15–18s off the pit-lane loss, never
-  below 5s); stops on green laps pay the full loss. There are no random safety cars — see
-  simulation-logic.md Step 5.
+- `stops_under_neutralization` — how many of the submitted stops fall on one of those laps.
+  Each such stop is priced at what stopping under neutralisation really cost the cars that
+  did it in this race (in-lap + out-lap against the non-pitting field), falling back to
+  15–18s off the pit-lane loss only if nobody did. Stops on green laps pay the full loss.
+  There are no random safety cars — see simulation-logic.md Step 5.
+- `delta_vs_actual_seconds` — mean simulated time minus the recorded finish time. Includes
+  the model's own bias for this driver and race (see simulation-logic.md Step 6).
+- `control` — the driver's **actual** stop laps, all on medium, run through the same model
+  with the same `num_simulations` and the same random seed. Median and P10/P90 of total
+  race time.
+- `delta_vs_control_seconds` — `median_time_seconds − control.median_time_seconds`. Two
+  model runs share the model's bias, so it cancels here; this is the number that measures
+  what the strategy change did. Submitting the real stop laps on medium returns exactly 0.
 - `finish_position_distribution` — how many of the `num_simulations` runs ended in each position.
-- `lap_by_lap` — track position per lap for both strategies, used to draw the Compare view
-  chart (median run, not all 500). `actual_position` comes from
-  `Laps[].Timings[].position`.
+- `lap_by_lap` — track position and lap time per lap for both strategies, used to draw the
+  Compare view chart (median run, not all 500). `actual_position` comes from
+  `Laps[].Timings[].position`. `hypothetical_lap_time_seconds` is the median run's lap
+  time with any pit-stop cost on that lap included; it equals `actual_lap_time_seconds`
+  before the first changed lap and on replayed neutralised laps that were clean for the
+  driver. `actual_lap_time_seconds` is the recorded `lap_time_seconds`. Both nullable;
+  `actual_lap_time_seconds` is `null` where upstream recorded no time.
 
 ### The `pace_model` block
 

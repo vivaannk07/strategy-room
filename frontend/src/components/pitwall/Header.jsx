@@ -1,7 +1,8 @@
+import { motion, useReducedMotion } from 'framer-motion'
+
 /**
  * The Pit Wall's top bar, in two shapes: the full session bar from 768px up, and the
- * phone's wordmark row plus one-line session strip. Both carry the RUN button, which is
- * drawn but not wired until the simulation batch.
+ * phone's wordmark row plus one-line session strip. Both carry the RUN button.
  */
 
 const shortRaceName = (name) => name.replace('Grand Prix', 'GP').toUpperCase()
@@ -53,20 +54,43 @@ function ConditionsChip({ conditions, short = false }) {
   )
 }
 
-function RunButton({ children }) {
-  // ponytail: no handler until the simulation batch wires POST /api/simulate.
+/**
+ * Runs the simulation. While a run is in flight it's disabled and shows an indeterminate
+ * bar sweeping along its foot — the API reports no progress, so the bar claims none.
+ * Under reduced motion the bar sits still across the whole foot instead.
+ */
+function RunButton({ run, label, runningLabel }) {
+  const reduceMotion = useReducedMotion()
   return (
     <button
       type="button"
-      className="min-h-11 shrink-0 bg-accent px-4 font-mono text-[13px] font-bold tracking-[0.08em] text-bg md:px-5"
+      onClick={run.onRun}
+      disabled={run.disabled || run.running}
+      aria-busy={run.running}
+      className="relative min-h-11 shrink-0 overflow-hidden bg-accent px-4 font-mono text-[13px] font-bold tracking-[0.08em] text-bg disabled:cursor-not-allowed disabled:bg-[#8A2A24] disabled:text-text md:px-5"
     >
-      {children}
+      {run.running ? runningLabel : label}
+      {run.running && reduceMotion && (
+        <span aria-hidden="true" className="absolute inset-x-0 bottom-0 h-[3px] bg-text/60" />
+      )}
+      {run.running && !reduceMotion && (
+        <motion.span
+          aria-hidden="true"
+          className="absolute bottom-0 left-0 h-[3px] w-1/3 bg-text"
+          initial={{ x: '-100%' }}
+          animate={{ x: '300%' }}
+          transition={{ duration: 1.1, repeat: Infinity, ease: 'easeInOut' }}
+        />
+      )}
     </button>
   )
 }
 
-/** 768px and up. `race` is the race summary; `totalLaps` arrives with the race detail. */
-export function Header({ race, totalLaps, conditions, onChangeRace }) {
+/**
+ * 768px and up. `race` is the race summary; `totalLaps` arrives with the race detail.
+ * `run` is `{ onRun, running, disabled }`.
+ */
+export function Header({ race, totalLaps, conditions, onChangeRace, run }) {
   return (
     <header className="flex flex-wrap items-center gap-4 border-b border-line bg-panel px-6 pt-[calc(10px+env(safe-area-inset-top))] pb-2.5">
       <Wordmark />
@@ -91,13 +115,13 @@ export function Header({ race, totalLaps, conditions, onChangeRace }) {
       >
         Change race
       </button>
-      <RunButton>RUN 500 SIMS ▸</RunButton>
+      <RunButton run={run} label="RUN 500 SIMS ▸" runningLabel="RUNNING 500 SIMS…" />
     </header>
   )
 }
 
 /** Under 768px: wordmark and RUN, then a session strip that opens the race picker. */
-export function PhoneHeader({ race, totalLaps, conditions, onChangeRace }) {
+export function PhoneHeader({ race, totalLaps, conditions, onChangeRace, run }) {
   const session = race
     ? [shortRaceName(race.race_name), roundLabel(race), totalLaps != null && `${totalLaps} LAPS`]
         .filter(Boolean)
@@ -110,7 +134,7 @@ export function PhoneHeader({ race, totalLaps, conditions, onChangeRace }) {
         <div className="flex-1">
           <Wordmark size="sm" />
         </div>
-        <RunButton>RUN ▸</RunButton>
+        <RunButton run={run} label="RUN ▸" runningLabel="RUNNING…" />
       </div>
       <button
         type="button"
