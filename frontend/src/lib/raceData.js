@@ -263,6 +263,20 @@ export function buildPaceSeries(laps, pitStops) {
   })
 }
 
+/**
+ * Adds the "your call" line to `buildPaceSeries` rows: `call_lap_time_seconds` is the
+ * median run's lap from `lap_by_lap`, `call_seconds` the same with the user's own in- and
+ * out-laps left as gaps, as the actual line does with the real ones.
+ */
+export function addCallSeries(rows, lapByLap, stopLaps) {
+  const pitAffected = new Set(stopLaps.flatMap((lap) => [lap, lap + 1]))
+  const byLap = new Map(lapByLap.map((row) => [row.lap, row.hypothetical_lap_time_seconds]))
+  return rows.map((row) => {
+    const time = byLap.get(row.lap) ?? null
+    return { ...row, call_lap_time_seconds: time, call_seconds: pitAffected.has(row.lap) ? null : time }
+  })
+}
+
 /** Quickest recorded lap, or null when the driver has no timed laps. */
 export function fastestLap(laps) {
   return laps.reduce(
@@ -411,22 +425,42 @@ export function towerGap(driver, winner, totalLaps) {
 // ---------------------------------------------------------------------------
 
 /**
- * The median run's race time minus the real one, in seconds. Negative is quicker. Null
- * when the driver has no real race time to compare against (a retirement).
+ * Verdict cut-offs on `paired.faster_share` — the share of runs where the strategy
+ * strictly beat the model's replay of the real stops, run for run. These are judgment
+ * calls about how lopsided a split has to be before it's worth a word, not statistical
+ * thresholds. Each band includes its lower bound: exactly 0.80 is CLEARLY FASTER,
+ * exactly 0.40 a TOSS-UP, exactly 0.20 LEANS SLOWER.
  */
-export function simDelta(result) {
-  const baseline = result.baseline_time_seconds
-  return baseline == null ? null : result.simulated.median_time_seconds - baseline
+export const CLEARLY_FASTER_SHARE = 0.8
+export const LEANS_FASTER_SHARE = 0.6
+export const TOSS_UP_SHARE = 0.4
+export const LEANS_SLOWER_SHARE = 0.2
+
+/** True when every run matched the replay: the real stops, or a change that cost nothing. */
+function sameAsReplay(paired) {
+  return paired.median_seconds === 0 && paired.p10_seconds === 0 && paired.p90_seconds === 0
 }
 
-/** The P10 and P90 run times relative to the real race time; null with no real time. */
-export function simSpread(result) {
-  const baseline = result.baseline_time_seconds
-  if (baseline == null) return null
-  return {
-    p10: result.simulated.p10_time_seconds - baseline,
-    p90: result.simulated.p90_time_seconds - baseline,
-  }
+/**
+ * The verdict on a result, from `simulated.paired`. `tone` is `faster` | `leans-faster` |
+ * `even` | `leans-slower` | `slower`; `same` marks the identical-to-replay case.
+ */
+export function simVerdict(result) {
+  const paired = result.simulated.paired
+  if (sameAsReplay(paired)) return { label: 'SAME AS THE REPLAY', tone: 'even', same: true }
+  const share = paired.faster_share
+  if (share >= CLEARLY_FASTER_SHARE) return { label: 'CLEARLY FASTER', tone: 'faster', same: false }
+  if (share >= LEANS_FASTER_SHARE) return { label: 'LEANS FASTER', tone: 'leans-faster', same: false }
+  if (share >= TOSS_UP_SHARE) return { label: 'TOSS-UP', tone: 'even', same: false }
+  if (share >= LEANS_SLOWER_SHARE) return { label: 'LEANS SLOWER', tone: 'leans-slower', same: false }
+  return { label: 'CLEARLY SLOWER', tone: 'slower', same: false }
+}
+
+/** The line under the headline: how often it won, and the P10/P90 of the per-run gap. */
+export function verdictLine(result) {
+  const paired = result.simulated.paired
+  if (sameAsReplay(paired)) return 'Identical to the replay in every run'
+  return `Faster in ${percent(paired.faster_share)} of runs · P10 ${formatDelta(paired.p10_seconds)} · P90 ${formatDelta(paired.p90_seconds)}`
 }
 
 /** Seconds → `−3.4s` / `+1.2s` to the tenth, with a real minus sign; `0.0s` when it rounds away. */
@@ -457,18 +491,6 @@ export function finishRows(distribution, limit = 6) {
       share: total ? row.count / total : 0,
       likeliest: row.position === likeliest,
     }))
-}
-
-/**
- * True when the median delta is smaller than half the P10–P90 band — the gain or loss is
- * inside the run-to-run scatter, so colouring it green or red would claim too much.
- * False with no real race time to compare against.
- */
-export function withinModelNoise(result) {
-  const delta = simDelta(result)
-  if (delta == null) return false
-  const { p10_time_seconds: p10, p90_time_seconds: p90 } = result.simulated
-  return Math.abs(delta) < (p90 - p10) / 2
 }
 
 // ---------------------------------------------------------------------------
@@ -518,20 +540,19 @@ export function lapRanges(laps) {
 }
 
 /**
- * The race-control chip. There's no flag feed, so the only thing it can report is the
- * neutralised laps a simulation result carried — and only for the laps that result
- * covered, which stops early for a retirement. With no result it says CLEAR, as the
- * default, and `note` says why that's an assumption.
+ * The race's neutralised laps: from race detail, so they show before any run. Race detail
+ * returns `[]` until the race's pace model is fitted on its first simulate, so a result for
+ * this race fills in until race detail is fetched again.
  */
-export function neutralisedStatus(result, totalLaps) {
-  if (!result) {
-    return { text: 'CLEAR', tone: 'clear', note: 'Run a sim to detect neutralised laps.' }
-  }
-  const coveredTo = result.lap_by_lap.at(-1)?.lap ?? totalLaps
-  const partial = coveredTo < totalLaps ? ` TO L${coveredTo}` : ''
-  const laps = result.simulated.neutralized_laps ?? []
-  if (laps.length === 0) return { text: `CLEAR${partial}`, tone: 'clear', note: null }
-  return { text: `NEUTRALISED ${lapRanges(laps).join(' · ')}`, tone: 'neutralised', note: null }
+export function raceNeutralisedLaps(race, result) {
+  if (race.neutralized_laps?.length) return race.neutralized_laps
+  return result?.simulated.neutralized_laps ?? []
+}
+
+/** The race-control chip. There's no flag feed: neutralised laps, or CLEAR. */
+export function neutralisedStatus(laps) {
+  if (laps.length === 0) return { text: 'CLEAR', tone: 'clear' }
+  return { text: `NEUTRALISED ${lapRanges(laps).join(' · ')}`, tone: 'neutralised' }
 }
 
 const pad2 = (lap) => `L${String(lap).padStart(2, '0')}`
@@ -583,9 +604,10 @@ export function surname(driverName) {
 const percent = (share) => `${Math.round(share * 100)}%`
 
 /**
- * The Engineer's read: one sentence assembled only from numbers in the result — pace
- * against the real race, the likeliest finish and how often, and the caveats the
- * numbers themselves raise. Nothing here is a judgement the response doesn't carry.
+ * The Engineer's read: one sentence assembled only from numbers in the result — how often
+ * the call beat the model's replay of the real strategy and by how much in the median,
+ * the likeliest finish and how often, and the caveats the numbers themselves raise. It
+ * reports shares of runs, never "will be faster".
  *
  * @param {object} result     A POST /api/simulate response.
  * @param {object} driver     The race-detail driver the result is for.
@@ -598,28 +620,30 @@ export function engineersRead(result, driver, stopCount) {
   const { position, share } = likeliestFinish(distribution)
   const call = stopCount === 0 ? 'Your no-stop call' : `Your ${stopCount}-stop call`
   const odds = `P${position} in ${percent(share)} of ${runs} runs`
-  const delta = simDelta(result)
+  const replay = `the model's replay of ${name}'s real strategy`
+  const paired = result.simulated.paired
+  const tenths = Math.round(paired.median_seconds * 10) / 10
+  const margin =
+    tenths < 0
+      ? `, by ${Math.abs(tenths).toFixed(1)}s in the median`
+      : tenths > 0
+        ? ` and loses by ${tenths.toFixed(1)}s in the median`
+        : ' and is level in the median'
+  const pace = sameAsReplay(paired)
+    ? `is identical to ${replay} in all ${runs} runs`
+    : `beats ${replay} in ${percent(paired.faster_share)} of runs${margin}`
 
   let sentence
-  if (delta == null) {
+  if (result.baseline_time_seconds == null) {
     const last = result.lap_by_lap.at(-1)
     const lap = last?.lap ?? driver.actual_laps_completed
     const real = last?.actual_position ? ` (P${last.actual_position} in reality)` : ''
-    sentence = `${name} retired on lap ${lap}, so there's no race time to beat; at that point ${call.toLowerCase()} has ${name} ${odds}${real}`
+    sentence = `${name} retired on lap ${lap}. To that lap, ${call.toLowerCase()} ${pace}, with ${name} ${odds}${real}`
   } else {
-    const tenths = Math.round(delta * 10) / 10
-    const pace =
-      tenths === 0
-        ? `matches ${name}'s real race time`
-        : `is ${Math.abs(tenths).toFixed(1)}s ${tenths < 0 ? 'quicker' : 'slower'} than ${name}'s real race`
     const real = /^\d+$/.test(driver.actual_position_text)
       ? ` (${name} finished P${driver.actual_position_text})`
       : ''
-    sentence = `${call} ${pace} on the median run and finishes ${odds}${real}`
-    const spread = simSpread(result)
-    if (Math.round(spread.p10 * 10) < 0 && Math.round(spread.p90 * 10) > 0) {
-      sentence += ', but the middle 80% of runs spans both a gain and a loss'
-    }
+    sentence = `${call} ${pace}, and finishes ${odds}${real}`
   }
   if (result.pace_model.beyond_evidence) {
     sentence += '; its longest stint runs past anything driven in this race, so that part is extrapolated'

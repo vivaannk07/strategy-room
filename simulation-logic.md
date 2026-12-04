@@ -303,9 +303,23 @@ One seed for both sides is common random numbers. Identical strategies produce i
 runs and a delta of exactly 0. Pairing past that is only partial: a different strategy
 consumes the random stream differently from its first changed stop onward, so the runs
 drift apart after that. The median difference is stable (Monte Carlo error well under a
-second at 500 runs). The per-run paired spread is still wide — Sainz moving stop 1 to the
-lap-17 VSC is −4.7s at the median but faster in only 67% of paired runs. Separate random
-streams per variance source would tighten it if that spread is ever surfaced.
+second at 500 runs). The per-run paired spread is still wide, and is now surfaced as
+`paired`: run *i* minus control run *i*, its median and P10–P90, and `faster_share`, the
+fraction of runs where the strategy was strictly faster (a tie doesn't count, so identical
+strategies give 0, not 0.5). Australia 2024, Sainz, 500 runs:
+
+| Strategy | `delta_vs_control` | paired median | paired P10 / P90 | `faster_share` |
+|---|---|---|---|---|
+| Real stops 16/41, both medium | 0.0 | 0.0 | 0.0 / 0.0 | 0.0 (identical runs) |
+| Stop 1 moved to the lap-17 VSC | −4.4 | −4.2 | −19.8 / +8.9 | 0.68 |
+| One stop, lap 3 on hards | +41.4 | +41.3 | +22.2 / +68.2 | 0.006 |
+
+Separate random streams per variance source would tighten the spread of the middle row.
+
+**The seed is derived from the request** — SHA-256 over `season`, `round`, `driver_id`,
+the strategy sorted by lap, and `num_simulations` (not Python's `hash()`, which is salted
+per process). The same request always returns the same numbers, so re-running a strategy
+never shows a different answer for no reason. The control shares that seed.
 
 Return the aggregate stats, one representative lap-by-lap series (median run: track position
 and lap time per lap, pit cost included) for the Compare view chart — don't chart all 500 runs — and the `pace_model` block (tier,

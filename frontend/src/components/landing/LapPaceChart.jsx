@@ -40,6 +40,9 @@ const THEMES = {
   },
 }
 
+/** Pit Wall accent: "Your call" lines and markers. */
+const CALL_COLOR = '#FF3B30'
+
 /** Lap ticks that stay readable at 390px: every tenth lap, plus the last one. */
 function lapTicks(laps) {
   const last = laps.at(-1)?.lap ?? 0
@@ -59,7 +62,7 @@ function lapTicks(laps) {
  */
 function paceDomain(laps) {
   const paces = laps
-    .map((lap) => lap.pace_seconds)
+    .flatMap((lap) => [lap.pace_seconds, lap.call_seconds])
     .filter((pace) => pace != null)
     .sort((a, b) => a - b)
   if (paces.length === 0) return [0, 1]
@@ -92,6 +95,11 @@ function PaceTooltip({ active, payload, theme }) {
           {formatLapTime(row.lap_time_seconds, 3)}
         </p>
       )}
+      {row.call_lap_time_seconds != null && (
+        <p className="mt-0.5 text-sm text-[#FF6B61] tabular-nums">
+          Your call {formatLapTime(row.call_lap_time_seconds, 3)}
+        </p>
+      )}
       <p className="mt-1 text-[0.7rem] text-neutral-400">{age}</p>
       {row.is_pit_lap && (
         <p className="mt-1 text-[0.7rem] text-red-400">
@@ -113,6 +121,9 @@ function PaceTooltip({ active, payload, theme }) {
  * @param {Array} laps      Rows from `buildPaceSeries`.
  * @param {Array} stops     Actual stops, `[{ lap, duration_seconds }]` — no compound.
  * @param {string} theme    `story` (default) or `pitwall`.
+ * @param {Array} callStops Lap numbers of the user's stops. When given, the rows'
+ *                          `call_seconds` (from `addCallSeries`) draw as a red line on top.
+ * @param {boolean} callDim The your-call line is from a result that's gone stale.
  */
 export default function LapPaceChart({
   id,
@@ -121,6 +132,8 @@ export default function LapPaceChart({
   accent = '#ef4444',
   ariaLabel,
   theme: themeName = 'story',
+  callStops,
+  callDim = false,
 }) {
   const theme = THEMES[themeName]
   const gradientId = `pace-fill-${id}`
@@ -184,6 +197,16 @@ export default function LapPaceChart({
             />
           ))}
 
+          {callStops?.map((lap) => (
+            <ReferenceLine
+              key={`call-${lap}`}
+              x={lap}
+              stroke={CALL_COLOR}
+              strokeOpacity={callDim ? 0.35 : 0.7}
+              strokeDasharray="3 4"
+            />
+          ))}
+
           {/*
             Animation off: every scene is mounted from the start at opacity 0, so a
             mount animation would already have played by the time the scene scrolls in.
@@ -199,6 +222,20 @@ export default function LapPaceChart({
             activeDot={{ r: 3, fill: accent, stroke: theme.dotStroke, strokeWidth: 1.5 }}
             dot={false}
           />
+          {callStops && (
+            <Area
+              type="monotone"
+              dataKey="call_seconds"
+              connectNulls={false}
+              stroke={CALL_COLOR}
+              strokeOpacity={callDim ? 0.45 : 1}
+              strokeWidth={2}
+              fill="none"
+              isAnimationActive={false}
+              activeDot={{ r: 3, fill: CALL_COLOR, stroke: theme.dotStroke, strokeWidth: 1.5 }}
+              dot={false}
+            />
+          )}
         </AreaChart>
       </ResponsiveContainer>
     </div>

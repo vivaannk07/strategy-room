@@ -223,6 +223,12 @@ where the number came from.
       "p10_time_seconds": 4471.0,
       "p90_time_seconds": 4487.6
     },
+    "paired": {
+      "median_seconds": -3.0,
+      "p10_seconds": -9.4,
+      "p90_seconds": 2.8,
+      "faster_share": 0.71
+    },
     "finish_position_distribution": {
       "1": 412,
       "2": 78,
@@ -269,6 +275,18 @@ where the number came from.
 - `delta_vs_control_seconds` — `median_time_seconds − control.median_time_seconds`. Two
   model runs share the model's bias, so it cancels here; this is the number that measures
   what the strategy change did. Submitting the real stop laps on medium returns exactly 0.
+- `paired` — run *i* of the strategy minus run *i* of the control, over all
+  `num_simulations` runs (both sides share a seed, so run *i* has the same draws up to the
+  first changed stop). `median_seconds` and `p10_seconds` / `p90_seconds` of that per-run
+  difference, and `faster_share`: the fraction of runs (0..1) where the strategy's total
+  time was **strictly** lower than the control's. Submitting the real stop laps on medium
+  gives identical runs: every difference is 0 and `faster_share` is `0`, not 0.5 — a tie
+  is not a win. `paired.median_seconds` is close to `delta_vs_control_seconds` but not
+  equal (median of differences vs. difference of medians).
+- **Deterministic.** The seed is derived from the request — `season`, `round`,
+  `driver_id`, the strategy (sorted by lap) and `num_simulations` — via SHA-256, so the
+  same request always returns byte-identical JSON, across server restarts too. Reordering
+  the stops in the list doesn't change the result; changing anything else re-rolls it.
 - `finish_position_distribution` — how many of the `num_simulations` runs ended in each position.
 - `lap_by_lap` — track position and lap time per lap for both strategies, used to draw the
   Compare view chart (median run, not all 500). `actual_position` comes from

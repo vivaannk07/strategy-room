@@ -96,6 +96,16 @@ class ControlSummary(BaseModel):
     p90_time_seconds: float
 
 
+class PairedSummary(BaseModel):
+    """Run i of the strategy minus run i of the control, over all runs."""
+
+    median_seconds: float
+    p10_seconds: float
+    p90_seconds: float
+    # Share of runs where the strategy's total time was strictly lower (0..1).
+    faster_share: float
+
+
 class SimulationSummary(BaseModel):
     mean_time_seconds: float
     median_time_seconds: float
@@ -112,6 +122,7 @@ class SimulationSummary(BaseModel):
     # so this is the number that measures the strategy change.
     delta_vs_control_seconds: float
     control: ControlSummary
+    paired: PairedSummary
     # Finish position -> how many of the num_simulations runs ended there.
     # Serializes with string keys, e.g. {"1": 412}.
     finish_position_distribution: dict[int, int]

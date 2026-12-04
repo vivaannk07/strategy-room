@@ -1,3 +1,4 @@
+import { Fragment } from 'react'
 import PositionChart from '../landing/PositionChart'
 import RequestError from '../landing/RequestError'
 import { isRetryable } from '../../lib/api'
@@ -9,11 +10,10 @@ import {
   formatDelta,
   formatRaceTime,
   likeliestFinish,
-  simDelta,
-  simSpread,
   simulationErrorMessage,
+  simVerdict,
   surname,
-  withinModelNoise,
+  verdictLine,
 } from '../../lib/raceData'
 
 /**
@@ -90,48 +90,55 @@ function runLabel(run) {
   return `${surname(run.driver.driver_name)} · ${stops} stop${stops === 1 ? '' : 's'} · ${run.race.season} R${String(run.race.round).padStart(2, '0')}`
 }
 
-/** The headline: Δ vs the real race, or for a retirement the likeliest position. */
+// Verdict tones (simVerdict), as literal class names so Tailwind can see them. Clearly =
+// filled badge; leans = outlined badge and a softer number.
+const VERDICT_STYLE = {
+  faster: { number: 'text-green', badge: 'bg-green text-bg' },
+  'leans-faster': { number: 'text-green/80', badge: 'border border-green/50 text-green' },
+  even: { number: 'text-text-2', badge: 'border border-line-2 text-text-2' },
+  'leans-slower': { number: 'text-accent-text/80', badge: 'border border-accent/60 text-accent-text' },
+  slower: { number: 'text-accent-text', badge: 'bg-accent text-bg' },
+}
+
+/**
+ * The headline: the median of run-for-run differences against the model's replay of the
+ * real stops (the model's bias cancels), with a verdict from how often it won. The real
+ * race comes second, smaller: it carries that bias. A retiree has no real race time, so
+ * that line says so instead.
+ */
 function Headline({ data, run, size }) {
-  const delta = simDelta(data)
   const big = size === 'lg' ? 'text-5xl leading-[1.1]' : 'text-[34px] leading-tight'
+  const verdict = simVerdict(data)
+  const style = VERDICT_STYLE[verdict.tone]
+  const vsActual = data.simulated.delta_vs_actual_seconds
+  const retiredLap = data.lap_by_lap.at(-1)?.lap ?? run.driver.actual_laps_completed
 
-  if (delta == null) {
-    const { position } = likeliestFinish(data.simulated.finish_position_distribution)
-    const lap = data.lap_by_lap.at(-1)?.lap ?? run.driver.actual_laps_completed
-    return (
-      <div>
-        {size === 'lg' && <div className="label-mono">Likeliest position at L{lap}</div>}
-        <div className={`font-mono font-bold text-text ${big}`}>P{position}</div>
-        <div className="font-mono text-xs text-text-2">
-          Retired on lap {lap} — no race time to compare.
-        </div>
-      </div>
-    )
-  }
-
-  const spread = simSpread(data)
-  // Inside the run-to-run scatter, a sign isn't a result: no green, no red.
-  const noise = withinModelNoise(data)
-  const tone = noise
-    ? 'text-text-2'
-    : Math.round(delta * 10) < 0
-      ? 'text-green'
-      : Math.round(delta * 10) > 0
-        ? 'text-accent-text'
-        : 'text-text'
   return (
     <div>
-      {size === 'lg' && <div className="label-mono">Δ vs actual (median)</div>}
+      <div className="label-mono">Δ vs model's replay of the real strategy</div>
       <div className="flex flex-wrap items-baseline gap-x-3">
-        <span className={`font-mono font-bold ${big} ${tone}`}>{formatDelta(delta)}</span>
-        {noise && (
-          <span className="border border-line-2 px-1.5 py-0.5 font-mono text-[10px] tracking-[0.1em] text-text-2">
-            WITHIN MODEL NOISE
-          </span>
-        )}
+        <span className={`font-mono font-bold ${big} ${style.number}`}>
+          {formatDelta(data.simulated.paired.median_seconds)}
+        </span>
+        <span className={`px-1.5 py-0.5 font-mono text-[10px] font-bold tracking-[0.1em] ${style.badge}`}>
+          {verdict.label}
+        </span>
       </div>
+      {/* Each segment stays whole when the line wraps at 390px ("P90 +8.9s", not "P90 / +8.9s"). */}
       <div className="font-mono text-xs text-text-2">
-        P10 {formatDelta(spread.p10)} · P90 {formatDelta(spread.p90)}
+        {verdictLine(data)
+          .split(' · ')
+          .map((part, index) => (
+            <Fragment key={part}>
+              {index > 0 && ' · '}
+              <span className="whitespace-nowrap">{part}</span>
+            </Fragment>
+          ))}
+      </div>
+      <div className="mt-1 font-mono text-[11px] text-muted">
+        {vsActual == null
+          ? `vs real race: retired L${retiredLap}, no race time`
+          : `vs real race ${formatDelta(vsActual)} (mean, incl. model bias)`}
       </div>
     </div>
   )

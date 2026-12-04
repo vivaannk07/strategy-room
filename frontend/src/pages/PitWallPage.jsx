@@ -5,7 +5,7 @@ import { Header, PhoneHeader } from '../components/pitwall/Header'
 import MobileTabs from '../components/pitwall/MobileTabs'
 import LapTimeTrace from '../components/pitwall/LapTimeTrace'
 import LapTimingGrid from '../components/pitwall/LapTimingGrid'
-import PlaceholderPanel from '../components/pitwall/PlaceholderPanel'
+import TrackPanel from '../components/pitwall/TrackPanel'
 import RaceControl from '../components/pitwall/RaceControl'
 import RacePicker from '../components/pitwall/RacePicker'
 import SimOutput, { SimSummaryCard } from '../components/pitwall/SimOutput'
@@ -124,6 +124,9 @@ export default function PitWallPage() {
       ? shown.data
       : null
 
+  // The trace overlay needs the result to be for this driver too.
+  const driverResult = raceResult && shown.data.driver_id === driver?.driver_id ? shown : null
+
   const sim = {
     shown,
     running: simulation.status === 'loading',
@@ -226,8 +229,8 @@ export default function PitWallPage() {
           <SimOutput sim={sim} onChangeRace={() => setPickerOpen(true)} className="px-4!" />
           {race && driver ? (
             <>
-              <LapTimeTrace driver={driver} laps={driverLaps} />
-              <PlaceholderPanel label="Track map" className="min-h-[240px] px-4!" />
+              <LapTimeTrace driver={driver} laps={driverLaps} call={driverResult} stale={sim.stale} />
+              <TrackPanel race={race} />
               <RaceControl race={race} driver={driver} result={raceResult} />
               <LapTimingGrid driver={driver} laps={driverLaps} />
             </>
@@ -278,9 +281,9 @@ export default function PitWallPage() {
             </section>
             {race && driver ? (
               <>
-                <LapTimeTrace driver={driver} laps={driverLaps} />
+                <LapTimeTrace driver={driver} laps={driverLaps} call={driverResult} stale={sim.stale} />
                 <div className="flex flex-wrap gap-px">
-                  <PlaceholderPanel label="Track map" className="min-h-[300px] flex-[3_1_300px]" />
+                  <TrackPanel race={race} className="min-w-0 flex-[3_1_300px]" />
                   <RaceControl
                     race={race}
                     driver={driver}

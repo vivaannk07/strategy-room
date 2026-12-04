@@ -18,6 +18,8 @@ a `SimulationResponse`.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import random
 from bisect import bisect_left
 from dataclasses import dataclass, replace
@@ -36,6 +38,7 @@ from app.schemas import (
     COMPOUNDS,
     ControlSummary,
     LapComparison,
+    PairedSummary,
     PaceModelInfo,
     SimulationRequest,
     SimulationResponse,
@@ -819,6 +822,25 @@ def _monte_carlo(
 # ---------------------------------------------------------------------------
 
 
+def request_seed(request: SimulationRequest) -> int:
+    """A 32-bit seed from the request, so the same request always returns the same numbers.
+
+    sha256 rather than `hash()`, which is salted per process. Stops are sorted by lap,
+    since their order in the list doesn't change the strategy.
+    """
+    key = json.dumps(
+        [
+            request.season,
+            request.round,
+            request.driver_id,
+            sorted([stop.lap, stop.compound_in] for stop in request.strategy),
+            request.num_simulations,
+        ],
+        separators=(",", ":"),
+    )
+    return int.from_bytes(hashlib.sha256(key.encode()).digest()[:4], "big")
+
+
 def run_simulation(
     request: SimulationRequest, baseline: RaceBaseline, seed: int | None = None
 ) -> SimulationResponse:
@@ -878,8 +900,9 @@ def run_simulation(
 
     # One seed for both sides (common random numbers), so the control comparison
     # measures the strategy, not two different draws of luck. Identical strategies
-    # give an identical distribution and a delta of exactly 0.
-    seed = random.randrange(2**32) if seed is None else seed
+    # give an identical distribution and a delta of exactly 0. Derived from the request,
+    # so repeating a request repeats its numbers.
+    seed = request_seed(request) if seed is None else seed
     shared = dict(
         pace=pace,
         num_simulations=request.num_simulations,
@@ -903,6 +926,9 @@ def run_simulation(
     times = [run.total_time for run in runs]
     control_times = [run.total_time for run in control_runs]
     control_deciles = quantiles(control_times, n=10, method="inclusive")
+    # Run i against control run i: same seed, so the same draws up to the first change.
+    paired = [mine - theirs for mine, theirs in zip(times, control_times)]
+    paired_deciles = quantiles(paired, n=10, method="inclusive")
     distribution: dict[int, int] = {}
     for run in runs:
         finish = run.positions[-1] if run.positions else _actual_position(baseline, driver_id, final_lap)
@@ -933,6 +959,12 @@ def run_simulation(
                 median_time_seconds=round(median(control_times), 3),
                 p10_time_seconds=round(control_deciles[0], 3),
                 p90_time_seconds=round(control_deciles[-1], 3),
+            ),
+            paired=PairedSummary(
+                median_seconds=round(median(paired), 3),
+                p10_seconds=round(paired_deciles[0], 3),
+                p90_seconds=round(paired_deciles[-1], 3),
+                faster_share=round(sum(d < 0 for d in paired) / len(paired), 4),
             ),
             # Sorted so the JSON object reads front-to-back.
             finish_position_distribution=dict(sorted(distribution.items())),
