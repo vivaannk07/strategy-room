@@ -1,0 +1,99 @@
+Backtest - MODEL_VERSION 6
+Run 2026-12-07. Uncommitted pace_model.py working copy (the v6 neutralization test). No code changed for this run.
+
+Steps
+  1. scripts.fit_pace_model --all  -> 20 races refitted, all stored at model_version 6 (checked in race_pace_models).
+  2. Backtest, once, all dry races.
+
+Backtest protocol (same script as the v5 run, unchanged)
+  Every classified finisher with a recorded race time (lead lap), each simulated on their own
+  real stop laps, every stint on medium, 500 runs, via POST /api/simulate.
+  Delta = simulated median - real finish time (negative = model faster than reality).
+  Coverage = share of drivers whose real time falls inside the simulated P10-P90.
+  A race that answers 409 is mixed and excluded.
+
+------------------------------------------------------------------------------------------
+1. Conditions per race
+------------------------------------------------------------------------------------------
+race                              conditions  neutralized laps (detected)
+2023 R8  Canadian GP              dry         8-9, 12-17
+2023 R10 British GP               dry         33-39
+2023 R12 Belgian GP               dry         -
+2023 R13 Dutch GP                 MIXED       16-22
+2023 R16 Japanese GP              dry         1-5, 14-15
+2023 R18 United States GP         dry         -
+2024 R1  Bahrain GP               dry         -
+2024 R2  Saudi Arabian GP         dry         7-10
+2024 R3  Australian GP            dry         17-18, 57-58
+2024 R5  Chinese GP               dry         21-32
+2024 R6  Miami GP                 dry         28-33
+2024 R10 Spanish GP               dry         -
+2024 R11 Austrian GP              dry         65-66
+2024 R12 British GP               MIXED       -
+2024 R13 Hungarian GP             dry         -
+2024 R16 Italian GP               dry         -
+2024 R17 Azerbaijan GP            dry         50-51
+2024 R18 Singapore GP             dry         -
+2024 R20 Mexico City GP           dry         1-7
+2024 R24 Abu Dhabi GP             dry         2-3
+
+18 dry, 2 mixed.
+
+------------------------------------------------------------------------------------------
+2. Safety car detection (the five checked races)
+------------------------------------------------------------------------------------------
+race                 detected?  laps          conditions  v5 status
+China 2024 (R5)      yes        21-32         dry         mixed (409), excluded
+Miami 2024 (R6)      yes        28-33         dry         mixed (409), excluded
+Canada 2023 (R8)     yes        8-9, 12-17    dry         mixed (409), excluded
+Saudi 2024 (R2)      yes        7-10          dry         dry, mean|D| 115.6s, cov 17%
+Japan 2023 (R16)     yes        1-5, 14-15    dry         dry, mean|D| 30.8s, cov 80%
+
+All five now read as safety cars and race dry.
+
+------------------------------------------------------------------------------------------
+3. Must stay mixed
+------------------------------------------------------------------------------------------
+Dutch 2023 (R13)     MIXED - yes (409, excluded). Laps 16-22 are now a neutralization;
+                     the wet start/finish still makes it mixed.
+British 2024 (R12)   MIXED - yes (409, excluded).
+
+------------------------------------------------------------------------------------------
+4. Backtest results
+------------------------------------------------------------------------------------------
+race                                   n  mean|D| s  mean D s  in P10-P90
+2024 R24 Abu Dhabi Grand Prix          17        7.0      -1.3        94%
+2024 R20 Mexico City Grand Prix        17        8.5      -2.4        82%
+2024 R18 Singapore Grand Prix          19       12.6     -10.8        95%
+2024 R17 Azerbaijan Grand Prix         19        9.0      -7.9        84%
+2024 R16 Italian Grand Prix            19        7.8      -1.2        89%
+2024 R13 Hungarian Grand Prix          19        8.5      -7.7       100%
+2024 R11 Austrian Grand Prix           20       10.9      -5.8        90%
+2024 R10 Spanish Grand Prix            20        6.4      -4.2       100%
+2024 R6  Miami Grand Prix              19       10.1      -6.9        63%
+2024 R5  Chinese Grand Prix            17       16.2      -2.8        76%
+2024 R3  Australian Grand Prix         17       14.6     -13.9        71%
+2024 R2  Saudi Arabian Grand Prix      18        7.5      -4.7        89%
+2024 R1  Bahrain Grand Prix            20       11.8      -6.7        90%
+2023 R18 United States Grand Prix      17        6.1       2.5       100%
+2023 R16 Japanese Grand Prix           15        5.0      -4.0        93%
+2023 R12 Belgian Grand Prix            18        5.8       3.7        94%
+2023 R10 British Grand Prix            18       13.5     -10.9        72%
+2023 R8  Canadian Grand Prix           18        9.8      -5.2        83%
+ALL                                  327        9.5      -5.1        87%
+median |D| all: 5.8s
+
+No requests skipped; no errors.
+
+------------------------------------------------------------------------------------------
+Notes
+------------------------------------------------------------------------------------------
+- Races the v6 change does not touch give the same numbers as v5 (simulations are
+  deterministic), so every difference from v5 comes from the five safety-car races.
+- Saudi 2024: mean|D| 115.6s -> 7.5s, coverage 17% -> 89%.
+  Japan 2023: 30.8s -> 5.0s, 80% -> 93%.
+- Newly included: Canada 2023 (9.8s, 83%), China 2024 (16.2s, 76%), Miami 2024 (10.1s, 63%).
+  Miami has the lowest coverage in the set, and China the highest mean|D|.
+- Bias is still one-sided: mean signed D is -5.1s overall, and 16 of 18 races are negative
+  (model faster than reality). The worst are Australia 2024 (-13.9), Britain 2023 (-10.9)
+  and Singapore 2024 (-10.8).

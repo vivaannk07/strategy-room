@@ -174,6 +174,27 @@ Two details the implementation had to add:
   The threshold is **1.6×**, roughly the geometric middle of that gap. A block above it is
   handed to the weather check whatever its length; a block below it and longer than 8 laps
   still has to show the field's pace coming back (below) before it is filtered away.
+- **Asked first: does it look like a safety car on all three counts?** (`model_version`
+  6.) A block is a neutralization, before the spread and pit-wave tests are consulted,
+  when the **whole field** is slow (median across the block of the share of cars over
+  1.15× their own green pace ≥ **0.8**), **a good part of it pits** (share of the running
+  field stopping in the block or on the lap after ≥ **0.25**), and **the pace comes back**
+  (the restart test below). The spread and pit-wave tests had been rejecting real safety
+  cars: a field rejoining the queue after its stops is ragged (Miami 2024 laps 28–32 read
+  8.9× green spread, Montréal 2023 laps 12–16 4.2×, Suzuka 2023 laps 1–4 3.4×), and a
+  cheap stop under a safety car draws a pit wave past 0.5 (Jeddah 2024 lap 7, 14 of 18
+  cars; Shanghai 2024 laps 21–31). Thresholds were read off the cached races, not tuned on
+  backtest error:
+
+  | Signal | Safety cars that buy a stop | Blocks nobody stops in | Wet blocks |
+  |---|---|---|---|
+  | Slow share (block median) | 0.95–1.00 | 0.58–1.00 | 1.00 |
+  | Pit share (summed per lap) | 0.33–0.95 | 0.00–0.18 | 0.26–2.05 |
+  | Pace comes back | yes | mostly | Zandvoort 2023 start and finish: no |
+
+  Rain passes the first two, so the restart test is what keeps it out. Zandvoort 2023
+  laps 16–21 now read as a neutralization (pit share 0.26, the closest call); the race
+  stays `mixed` on its wet start and wet finish, and Silverstone 2024 stays `mixed`.
 - **Does the field's pace come back?** Asked only of a block too long to settle on length.
   A safety car ends and the cars return to the pace they had; rain moves the baseline, so
   the laps after a wet block stay slow. Compare the 5 clean laps either side of the block;
@@ -201,7 +222,10 @@ fail:
   that slows every car by about the same amount keeps the field grouped and reads as a
   neutralization. Synthetically, detection holds down to about 1.7× green spread and is
   lost below it; every wet block measured in a real cached race is 2.5× or more, so there
-  is margin, but it is a margin and not a proof.
+  is margin, but it is a margin and not a proof. The safety-car-first check adds one more
+  way in: a shower short enough that the field pits onto intermediates, pits back, and
+  resumes its old pace inside one block passes all three of its tests. No cached race
+  has one.
 - **A safety car read as rain** (a refusal for a race that could have been simulated).
   A block past 8 laps whose spread cannot be measured — too few cars left running, or too
   few laps — is deliberately *not* filtered away, because a race wrongly refused is

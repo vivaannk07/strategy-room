@@ -59,7 +59,10 @@ __all__ = [
 #      one signal still readable on the laps where the spread test goes blind.
 #   5: no change to the fit itself. Bumped with the simulation's switch from random
 #      safety cars to replaying `neutralized_laps`, which made that field load-bearing.
-MODEL_VERSION = 5
+#   6: a block where the whole field slows, a good part of it pits and the pace comes
+#      back afterwards is a neutralization before the spread and pit-wave tests are
+#      asked - those were calling long and early safety cars rain.
+MODEL_VERSION = 6
 
 # --- Step C: pooled fuel coefficient ---------------------------------------
 # ~0.03 s/kg x ~1.8 kg/lap. The band covers a short lap (Monaco) to a long one (Spa);
@@ -138,6 +141,25 @@ NEUTRALIZATION_MERGE_GAP = 1
 # entry - but never the whole field, because half of it stays out on strategy. 0.5 sits
 # in the gap between the widest wave observed and the field-wide change.
 TIRE_REGIME_PIT_SHARE = 0.5
+# The positive identification of a neutralization, asked before any of the tests above
+# (`_field_neutralization`). Three things true at once: the whole field is slow, a
+# good part of it pits, and the pace comes back afterwards. The spread and pit-wave
+# tests above each turned out to reject real safety cars - a field rejoining the queue
+# after a stop is ragged (Miami 2024 laps 28-32 read 8.9x green spread, Canada 2023
+# laps 12-16 4.2x), and a cheap stop under the safety car draws a wave past 0.5
+# (Jeddah 2024 lap 7: 14 of 18 cars). What none of those does is change the pace the
+# race resumes at; rain does, which is why the restart test carries the discrimination.
+#
+# Share of a block's cars over `NEUTRALIZATION_RATIO` x their own green pace, median
+# across the block's laps. Measured: every full safety car (Silverstone 2023, Suzuka
+# 2023, Jeddah, Shanghai, Mexico 2024) and every wet block reads 0.95-1.00; the partial
+# one-lap blocks a single incident or a late VSC makes read 0.58-0.88.
+NEUTRALIZATION_SLOW_SHARE = 0.8
+# Share of the running field that pits inside the block or on the lap after it (summed
+# per lap). Blocks nobody uses to stop read 0.00-0.18 (Mexico 2024 laps 1-6, Melbourne
+# lap 17, the late VSCs); safety cars that buy a cheap stop read 0.33-0.95, and wet
+# blocks 0.26 and up. 0.25 sits in that gap.
+NEUTRALIZATION_PIT_SHARE = 0.25
 # Weather: a sustained block this far off the race median, this many laps long, that
 # is not a neutralization, is a wet/dry regime shift.
 WEATHER_RATIO = 0.10
@@ -337,6 +359,59 @@ def _pit_wave_by_lap(
     }
 
 
+def _slow_share_by_lap(
+    lap_times: dict[str, dict[int, float]],
+    pit_laps: dict[str, list[int]],
+    last_lap: int,
+) -> dict[int, float]:
+    """Share of the cars on each lap running over `NEUTRALIZATION_RATIO` x their own pace.
+
+    A car's own pace is the median of its laps that are not lap 1 and not an in- or
+    out-lap; a median, so a safety car or a shower inside those laps does not move it.
+    This is what "the whole field is slow" means, rather than the field *median* being
+    slow, which half the field can produce on its own.
+    """
+    own: dict[str, float] = {}
+    for driver_id, times in lap_times.items():
+        stops = set(pit_laps.get(driver_id, []))
+        clean = [t for lap, t in times.items() if lap != 1 and lap not in stops and lap - 1 not in stops]
+        if len(clean) >= WEATHER_MIN_RUN:
+            own[driver_id] = median(clean)
+
+    slow: dict[int, int] = {}
+    seen: dict[int, int] = {}
+    for driver_id, pace in own.items():
+        for lap, seconds in lap_times[driver_id].items():
+            if 1 <= lap <= last_lap:
+                seen[lap] = seen.get(lap, 0) + 1
+                if seconds > pace * NEUTRALIZATION_RATIO:
+                    slow[lap] = slow.get(lap, 0) + 1
+    return {lap: slow.get(lap, 0) / count for lap, count in seen.items()}
+
+
+def _field_neutralization(
+    field_median: dict[int, float],
+    flagged: set[int],
+    slow_share: dict[int, float],
+    pit_wave: dict[int, float],
+    run: list[int],
+) -> bool:
+    """Whole field slow, a good part of it pits, and the race resumes at its old pace.
+
+    Rain can satisfy the first two - every car slows and many change tires - but not
+    the third: a wet block leaves the pace somewhere else afterwards, and a dry-to-wet
+    or wet-to-dry change moves it for good. Summing the per-lap pit share counts a car
+    that stops twice inside one block twice; under a safety car nobody does.
+    """
+    shares = [slow_share[lap] for lap in run if lap in slow_share]
+    if not shares or median(shares) < NEUTRALIZATION_SLOW_SHARE:
+        return False
+    pitted = sum(pit_wave.get(lap, 0.0) for lap in (*run, run[-1] + 1))
+    if pitted < NEUTRALIZATION_PIT_SHARE:
+        return False
+    return _returns_to_baseline(field_median, flagged, run)
+
+
 def _pit_wave_says_regime_change(pit_wave: dict[int, float], run: list[int]) -> bool:
     """Did the field change what it was running on, mid-block?
 
@@ -389,6 +464,7 @@ def _detect_neutralized_laps(
     field_median: dict[int, float],
     dispersion: dict[int, float] | None = None,
     pit_wave: dict[int, float] | None = None,
+    slow_share: dict[int, float] | None = None,
 ) -> set[int]:
     """Lap numbers run behind a safety car or VSC, plus the restart lap after each.
 
@@ -401,7 +477,12 @@ def _detect_neutralized_laps(
     here as two short blocks, each of which clears `MAX_NEUTRALIZATION_RUN` on its own
     even though the event they belong to does not.
 
-    Each merged block is then judged on three questions, in order:
+    Each merged block is first offered to `_field_neutralization`: whole field slow, a
+    good part of it pitting, pace back where it was afterwards. A block that passes is a
+    neutralization whatever the questions below would say, because they are the ones
+    that turned real safety cars into rain (see `NEUTRALIZATION_SLOW_SHARE`).
+
+    Any other block is judged on three questions, in order:
 
     **Did the field change tires en masse?** (`_pit_wave_says_regime_change`) The whole
     field pitting inside the block means the tires it started the block on are no longer
@@ -444,7 +525,8 @@ def _detect_neutralized_laps(
 
     dispersion = dispersion or {}
     pit_wave = pit_wave or {}
-    runs = _merge_runs(_consecutive_runs(flagged), NEUTRALIZATION_MERGE_GAP)
+    slow_share = slow_share or {}
+    runs =_merge_runs(_consecutive_runs(flagged), NEUTRALIZATION_MERGE_GAP)
     # The green baseline is every lap no block covers, merged gap laps included: a lap
     # sitting inside an event is not a sample of what the race looks like without one.
     covered = {lap for run in runs for lap in run}
@@ -452,6 +534,9 @@ def _detect_neutralized_laps(
 
     neutralized: set[int] = set()
     for run in runs:
+        if _field_neutralization(field_median, flagged, slow_share, pit_wave, run):
+            neutralized.update(run)
+            continue
         if _pit_wave_says_regime_change(pit_wave, run):
             # The field swapped compounds mid-block. Nothing about a safety car makes
             # every car need different rubber, so this is the track changing under them.
@@ -727,7 +812,8 @@ def compute_pace_model(
     field_median = _field_median_by_lap(lap_times, last_lap)
     dispersion = _field_dispersion_by_lap(lap_times, pit_laps, last_lap)
     pit_wave = _pit_wave_by_lap(lap_times, pit_laps, last_lap)
-    neutralized = _detect_neutralized_laps(field_median, dispersion, pit_wave)
+    slow_share = _slow_share_by_lap(lap_times, pit_laps, last_lap)
+    neutralized = _detect_neutralized_laps(field_median, dispersion, pit_wave, slow_share)
     green_reference = _green_reference_pace(field_median, neutralized)
     conditions = _detect_conditions(field_median, neutralized, circuit_reference_pace)
 
