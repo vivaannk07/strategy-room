@@ -31,3 +31,11 @@ def database_url() -> str:
 @lru_cache
 def jolpica_base() -> str:
     return os.getenv("JOLPICA_API_BASE", DEFAULT_JOLPICA_BASE).rstrip("/")
+
+
+def allow_live_ingest() -> bool:
+    """Whether the API may fetch an uncached race from Jolpica. Off by default.
+
+    Not cached, so a test can flip the env var. scripts/ingest_race.py ignores it.
+    """
+    return os.getenv("ALLOW_LIVE_INGEST", "false").strip().lower() in ("1", "true", "yes")

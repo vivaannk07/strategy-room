@@ -1,8 +1,9 @@
 """GET /api/races, GET /api/races/{season}/{round} and its per-driver laps.
 
-Reads come out of the Postgres cache. A race that isn't cached yet is fetched from
-Jolpica on demand and stored, so the first request for a race is slow (a dozen-odd
-upstream requests) and every one after it is a local query.
+Reads come out of the Postgres cache. With ALLOW_LIVE_INGEST on, a race that isn't
+cached yet is fetched from Jolpica on demand and stored, so the first request for a race
+is slow (a dozen-odd upstream requests) and every one after it is a local query. With it
+off (the default), an uncached race is a 404 and nothing goes upstream.
 
 The cache layer is synchronous by design (see app/db.py), so both the lookup and the
 ingest are pushed to a worker thread rather than awaited on the event loop.
@@ -15,6 +16,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
 
 from app import repository
+from app.config import allow_live_ingest
 from app.db import connect
 from app.jolpica import JolpicaError, RaceNotFoundError
 from app.schemas import DriverLap, RaceDetail, RaceSummary
@@ -29,6 +31,10 @@ _ingest_locks: dict[tuple[int, int], asyncio.Lock] = defaultdict(asyncio.Lock)
 
 async def ensure_cached(season: int, round_: int) -> None:
     """Populate the cache for one race if needed, translating upstream failures to HTTP."""
+    if not allow_live_ingest():
+        if not await run_in_threadpool(_is_cached, season, round_):
+            raise HTTPException(status_code=404, detail="Race not available.")
+        return
     async with _ingest_locks[(season, round_)]:
         try:
             await run_in_threadpool(repository.ensure_cached, season, round_)
@@ -37,6 +43,11 @@ async def ensure_cached(season: int, round_: int) -> None:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except JolpicaError as exc:
             raise HTTPException(status_code=502, detail=f"Jolpica fetch failed: {exc}") from exc
+
+
+def _is_cached(season: int, round_: int) -> bool:
+    with connect() as conn:
+        return repository.race_is_cached(conn, season, round_)
 
 
 def _read_summaries(season: int | None, limit: int) -> list[RaceSummary]:

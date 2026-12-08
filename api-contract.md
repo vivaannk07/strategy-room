@@ -135,7 +135,9 @@ Used to populate the Strategy Builder and as the baseline for comparison.
   `gasly` lap 10, `"duration": "24.335"`).
 
 **Response 404** — season/round not found upstream (Jolpica returns an empty `Races` array;
-we translate that to a 404).
+we translate that to a 404). With `ALLOW_LIVE_INGEST` off (the default) an uncached race
+is never fetched: it is a 404 with `"detail": "Race not available."`. This applies to the
+laps route and `POST /api/simulate` too.
 
 ---
 
@@ -162,7 +164,8 @@ race detail doesn't carry them because it would be every driver's laps at once (
   in/out laps, lap 1 and safety-car laps are all in there unfiltered.
 - `position` and `lap_time_seconds` are nullable.
 - A driver who took part but has no timing data (older seasons) returns `[]`, not 404.
-- Fetches and caches the race from Jolpica first if it isn't cached, same as race detail.
+- Fetches and caches the race from Jolpica first if it isn't cached and `ALLOW_LIVE_INGEST`
+  is on, same as race detail.
 
 **Response 404** — season/round not found upstream, or the driver didn't take part.
 
