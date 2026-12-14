@@ -467,7 +467,7 @@ def _build_pace_model(baseline: RaceBaseline, driver_id: str, final_lap: int) ->
     degradation = resolve_degradation(baseline, driver_id)
     fuel_effect = model.fuel_effect_per_lap if model is not None else DEFAULT_FUEL_EFFECT
     neutralized = set(model.neutralized_laps) if model is not None else set()
-    actual_pit_laps = baseline.pit_laps.get(driver_id, [])
+    actual_pit_laps = sorted(baseline.stop_laps(driver_id))
 
     # `base_pace_seconds` is the fitted lap time at tire age 0 on the stint's first lap,
     # so undoing the fuel term recovers the driver's single lap-zero intercept.
@@ -560,6 +560,36 @@ def _rival_cumulative_times(
     return per_lap
 
 
+def _red_flag_field(
+    baseline: RaceBaseline,
+    driver_id: str,
+    rival_times: dict[int, list[float]],
+    final_lap: int,
+) -> dict[int, tuple[int, list[float]]]:
+    """Step 5b: lap -> (its red flag, the field's real cumulative times at that lap).
+
+    Covers each red-flag lap through its handover lap: the last lap of the neutralised
+    block the flag sits in (the gaps only close behind the restart safety car), or the
+    driver's last lap if that comes first. Sorted, so index i is the real time of
+    position i+1. The driver's own real time is in it, so on the real strategy they keep
+    their own slot and land on their own real total.
+    """
+    neutralized = set(baseline.pace_model.neutralized_laps) if baseline.pace_model else set()
+    own = baseline.lap_times.get(driver_id, {})
+    field: dict[int, tuple[int, list[float]]] = {}
+    for flag in baseline.red_flag_laps:
+        handover = flag
+        while handover + 1 in neutralized:
+            handover += 1
+        for lap in range(flag, min(handover, final_lap) + 1):
+            times = list(rival_times[lap])
+            if all(n in own for n in range(1, lap + 1)):
+                times.append(sum(own[n] for n in range(1, lap + 1)))
+            if times:
+                field[lap] = (flag, sorted(times))
+    return field
+
+
 # ---------------------------------------------------------------------------
 # Steps 2, 3, 5 - one Monte Carlo run
 # ---------------------------------------------------------------------------
@@ -571,15 +601,20 @@ def _sample_pit_loss(baseline: RaceBaseline, rng: random.Random) -> float:
     Prefers the durations actually recorded for this race, which bakes in the circuit's
     pit-lane length for free, and falls back to the flat 20-25s band.
     """
-    clean = [d for d in baseline.pit_durations if 0 < d <= CLEAN_STOP_CEILING]
+    clean = [
+        d
+        for lap, d in baseline.pit_durations
+        if 0 < d <= CLEAN_STOP_CEILING and lap not in baseline.free_stop_laps
+    ]
     if len(clean) >= MIN_CLEAN_STOPS:
         return rng.choice(clean)
     return rng.uniform(*PIT_PENALTY_RANGE)
 
 
 def _clean_lap(baseline: RaceBaseline, driver_id: str, lap: int) -> bool:
-    """Not this driver's real in-lap or out-lap."""
-    pits = baseline.pit_laps.get(driver_id, [])
+    """Not this driver's real in-lap or out-lap. A red-flag tyre change doesn't count:
+    it is made parked in the pit lane during the stoppage, not on a lap."""
+    pits = baseline.real_stops(driver_id)
     return lap not in pits and lap - 1 not in pits
 
 
@@ -622,13 +657,16 @@ def _neutralized_stop_costs(baseline: RaceBaseline, neutralized: set[int]) -> li
     directions: it depends on when in the neutralisation the car came in and how the
     pit lane sits against the queue, which only this race's own stops know. Double
     stops and problem stops (above `CLEAN_STOP_CEILING`) are left out, as they are from
-    the green pit-loss sample.
+    the green pit-loss sample, and so are red-flag tyre changes, which cost nothing.
     """
     costs: list[float] = []
-    for rid, pit_laps in baseline.pit_laps.items():
+    for rid, recorded in baseline.pit_laps.items():
         times = baseline.lap_times.get(rid, {})
-        for lap in pit_laps:
-            if lap not in neutralized or lap + 1 in pit_laps or lap - 1 in pit_laps:
+        pit_laps = baseline.real_stops(rid)
+        for lap in recorded:
+            if lap not in pit_laps or lap not in neutralized:
+                continue
+            if lap + 1 in pit_laps or lap - 1 in pit_laps:
                 continue
             if lap not in times or lap + 1 not in times:
                 continue
@@ -661,7 +699,7 @@ def _pace_noise(
     widens the band, it doesn't move the point estimate.
     """
     times = baseline.lap_times.get(driver_id, {})
-    pits = set(baseline.pit_laps.get(driver_id, []))
+    pits = baseline.stop_laps(driver_id)
     ages = _tire_age_by_lap(final_lap, pits)
     laps = [
         lap
@@ -707,6 +745,7 @@ def _simulate_once(
     neutral_pace: dict[int, float],
     neutral_stop_costs: list[float],
     pace_noise: tuple[float, float],
+    red_flag_field: dict[int, tuple[int, list[float]]],
     rng: random.Random,
 ) -> _Run:
     """One end-to-end run of steps 1-6."""
@@ -715,31 +754,57 @@ def _simulate_once(
     # full pit-lane loss.
     penalties = {lap: _sample_pit_loss(baseline, rng) for lap in strategy_laps}
     for lap in strategy_laps:
-        if lap not in neutral_pace:
+        # A free stop draws nothing more, so free stops on either free lap stay identical.
+        if lap not in neutral_pace or lap in baseline.free_stop_laps:
             continue
         if neutral_stop_costs:
             penalties[lap] = rng.choice(neutral_stop_costs)
         else:
             discounted = penalties[lap] - rng.uniform(*SAFETY_CAR_DISCOUNT_RANGE)
             penalties[lap] = max(MIN_EFFECTIVE_PIT_LOSS, discounted)
+    # Step 5b: the tyre change made during a red-flag stoppage is free.
+    for lap in strategy_laps:
+        if lap in baseline.free_stop_laps:
+            penalties[lap] = 0.0
 
     # Step 6: this run's slow pace error, then fresh lap-to-lap scatter per lap below.
     offset_sd, lap_sd = pace_noise
     run_offset = rng.gauss(0.0, offset_sd)
 
-    ages = _tire_age_by_lap(final_lap, set(strategy_laps))
+    # A free change on the red-flag lap is the same change as one booked on the lap
+    # before it (where Jolpica puts it), so it gives the same tyre age.
+    flags = set(baseline.red_flag_laps)
+    ages = _tire_age_by_lap(
+        final_lap, {lap - 1 if lap in flags else lap for lap in strategy_laps}
+    )
     cumulative = 0.0
     positions: list[int] = []
     compound = STARTING_COMPOUND
+    slot: int | None = None  # the position held through a red-flag block
+    block_cost = 0.0  # stops made inside that block, carried on top of the handover
 
     lap_times: list[float] = []
 
     for lap in range(1, final_lap + 1):
+        position = None
         if lap < first_changed_lap:
             # Step 3: identical to baseline, so don't re-model it.
             seconds = actual_lap_times.get(
                 lap, pace.lap_time(compound, ages[lap], lap, sampled_degradation)
             )
+        elif lap in red_flag_field:
+            # Step 5b: a red flag wipes the gaps and keeps only the running order. Take
+            # the position going into the flag and follow the real cumulative time of
+            # that position to the handover lap, plus any stop made inside the block.
+            flag, field = red_flag_field[lap]
+            if slot is None:
+                # ponytail: a lap-1 red flag has no order going in and puts the car on
+                # pole; read the grid if a cached race ever needs it.
+                slot = 1 + bisect_left(
+                    rival_times.get(flag - 1, []), sum(lap_times[: flag - 1])
+                )
+            position = min(slot, len(field))
+            seconds = field[position - 1] + block_cost - cumulative
         elif lap in neutral_pace:
             # Step 5: a real neutralised lap is replayed, not modeled - tires and
             # strategy don't change how fast the field follows a safety car.
@@ -754,11 +819,18 @@ def _simulate_once(
         # stop there would be free.
         if lap in strategy_laps:
             seconds += penalties[lap]
+            if slot is not None:
+                block_cost += penalties[lap]
         cumulative += seconds
         lap_times.append(seconds)
         if lap >= first_changed_lap:
-            # Step 4: lower cumulative time = ahead on track.
-            positions.append(1 + bisect_left(rival_times[lap], cumulative))
+            # Step 4: lower cumulative time = ahead on track. Inside a red-flag block
+            # the order is frozen at the position taken in, until a stop costs places.
+            if position is None or block_cost:
+                position = 1 + bisect_left(rival_times[lap], cumulative)
+            positions.append(position)
+        if lap in red_flag_field and lap + 1 not in red_flag_field:
+            slot, block_cost = None, 0.0
 
         if lap in strategy_laps:
             compound = strategy_laps[lap]
@@ -875,7 +947,7 @@ def run_simulation(
     final_lap = min(final_lap, max(actual_lap_times))
 
     strategy_laps = {stop.lap: stop.compound_in for stop in request.strategy}
-    actual_pit_laps = set(baseline.pit_laps.get(driver_id, []))
+    actual_pit_laps = baseline.stop_laps(driver_id)
     # Paired control: the driver's real stop laps, all on the model's neutral compound,
     # through the same model. Comparing against it cancels the model's own bias for this
     # driver and race, which comparing against the recorded time does not.
@@ -897,6 +969,7 @@ def run_simulation(
     )
     neutral_stop_costs = _neutralized_stop_costs(baseline, neutralized)
     pace_noise = _pace_noise(baseline, driver_id, pace, final_lap, neutralized)
+    red_flag_field = _red_flag_field(baseline, driver_id, rival_times, final_lap)
 
     # One seed for both sides (common random numbers), so the control comparison
     # measures the strategy, not two different draws of luck. Identical strategies
@@ -915,6 +988,7 @@ def run_simulation(
         neutral_pace=neutral_pace,
         neutral_stop_costs=neutral_stop_costs,
         pace_noise=pace_noise,
+        red_flag_field=red_flag_field,
     )
     runs, first_changed_lap = _monte_carlo(strategy_laps=strategy_laps, stderr=stderr, **shared)
     control_runs, _ = _monte_carlo(

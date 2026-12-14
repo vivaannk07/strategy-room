@@ -1,0 +1,101 @@
+Backtest - MODEL_VERSION 6, extended set (+10 races)
+Run 2026-12-08. No code changed for this run.
+
+Steps
+  1. Ingested 10 races with scripts/ingest_race.py, one race at a time, >= 5 s between
+     every Jolpica request (throttling wrapper around httpx outside the repo; the script
+     itself unchanged), 5 s between races, 429 -> wait 60 s and retry the race.
+     148 requests, all 200, no 429s, no retries. ingest_race also fitted each model.
+  2. Refitted the 10 new races with scripts.fit_pace_model SEASON ROUND --force, two
+     passes (same reason --all does two: the weather check reads other races' stored
+     models). Pass 2 = pass 1 = ingest-time fit for all 10. Old 20 models not touched.
+     race_pace_models: 30 rows, all model_version 6.
+  3. Backtest, once, the 10 new races only. Old 18 dry races not re-run (deterministic;
+     their numbers are from backtest_v6.txt).
+
+Backtest protocol (same script as v5/v6, unchanged except a filter to the 10 new races)
+  Every classified finisher with a recorded race time (lead lap), each simulated on their own
+  real stop laps, every stint on medium, 500 runs, via POST /api/simulate.
+  Delta = simulated median - real finish time (negative = model faster than reality).
+  Coverage = share of drivers whose real time falls inside the simulated P10-P90.
+  A race that answers 409 is mixed and excluded.
+
+------------------------------------------------------------------------------------------
+1. New races: conditions and detected neutralised laps
+------------------------------------------------------------------------------------------
+race                              circuit_id    conditions  neutralized laps (detected)
+2025 R4  Bahrain GP               bahrain       dry         32-36
+2025 R6  Miami GP                 miami         dry         2-4, 29-30, 33-34
+2025 R14 Hungarian GP             hungaroring   dry         -
+2025 R16 Italian GP               monza         dry         -
+2025 R22 Las Vegas GP             vegas         dry         2-4, 16-17
+2026 R3  Japanese GP              suzuka        dry         22-28
+2026 R11 Hungarian GP             hungaroring   dry         -   (see note: 55-56 slow, not detected)
+2026 R13 Italian GP               monza         dry         3-7, 28-29   (RED FLAG on lap 4)
+2026 R19 Mexico City GP           rodriguez     dry         7-9, 44-48   (RED FLAG on lap 46)
+2026 R21 Las Vegas GP             vegas         dry         19-26
+
+10 dry, 0 mixed. No 409s.
+
+------------------------------------------------------------------------------------------
+2. Backtest results, new races
+------------------------------------------------------------------------------------------
+race                                   n  mean|D| s  mean D s  in P10-P90
+2026 R21 Las Vegas Grand Prix          19       13.8      -0.6        53%
+2026 R19 Mexico City Grand Prix        17     2449.3   -2449.3         0%   red flag
+2026 R13 Italian Grand Prix            19     1897.0   -1897.0         0%   red flag
+2026 R11 Hungarian Grand Prix          19       27.1     -27.1        37%
+2026 R3  Japanese Grand Prix           20        7.1       2.0        80%
+2025 R22 Las Vegas Grand Prix          15        6.3      -4.8        87%
+2025 R16 Italian Grand Prix            18        5.7      -4.8        61%
+2025 R14 Hungarian Grand Prix          19        8.9      -8.5        95%
+2025 R6  Miami Grand Prix              16        8.2      -7.0        69%
+2025 R4  Bahrain Grand Prix            18        6.5       2.3        94%
+
+No requests skipped; no errors.
+
+------------------------------------------------------------------------------------------
+3. Overall
+------------------------------------------------------------------------------------------
+set                                            n  mean|D| s  mean D s  in P10-P90  median|D|
+new 10                                       180      440.1    -436.4        57%       8.9s
+new 8 (excl. the 2 red-flag races)           144       10.6      -6.1        72%       6.8s
+all dry: old 18 + new 10 (28 races)          507      162.4    -158.2        77%         -
+all dry excl. red flags: old 18 + new 8      471        9.9      -5.4        82%         -
+(old 18 alone, from backtest_v6.txt          327        9.5      -5.1        87%       5.8s)
+
+Combined rows are built from the old races' per-race rows (n-weighted means, coverage
+counts = n x coverage); that rebuild reproduces the old ALL row exactly (327, 9.5, -5.1,
+87%). Combined median |D| needs the old per-driver deltas, which weren't re-run, so it is
+left blank.
+
+------------------------------------------------------------------------------------------
+4. Circuit outlines (frontend/src/data/circuitOutlines.js, keyed by circuit_id)
+------------------------------------------------------------------------------------------
+bahrain, miami, hungaroring, monza, vegas, suzuka, rodriguez - all present.
+Missing: none.
+
+------------------------------------------------------------------------------------------
+Notes
+------------------------------------------------------------------------------------------
+- Red flags (2026 Italy, 2026 Mexico) - the model loses the whole stoppage.
+  Italy lap 4 field median 1954.1 s; Mexico lap 46 field median 2390.6 s. Lap sums equal the
+  real finish times exactly, so the data is right. Both laps ARE inside the detected
+  neutralised blocks. But Jolpica records the red-flag tyre change as a pit stop for the
+  whole field (Italy: 21 stops on lap 3, no duration; Mexico: 19 stops on lap 45), so the
+  red-flag lap is every car's out-lap. _neutralized_pace (simulation.py) skips the driver's
+  own time on an out-lap, and _field_pace finds no clean car on that lap and returns None,
+  so the lap gets no replay entry and is simulated at green pace. That is the -1897 / -2449.
+  The backtest also feeds those red-flag "stops" back in as real stop laps, so each driver
+  also pays a pit penalty for them - small next to the missing stoppage.
+- 2026 Hungary (-27.1, 37%): laps 55-56 field median 94.5 / 98.4 s against ~85.9 s green
+  (ratios ~1.10 / ~1.15), just under NEUTRALIZATION_RATIO 1.15, so nothing is detected. Those
+  two laps alone are ~21 s of the -27 s.
+- 2026 Las Vegas: bias near zero (-0.6) but mean|D| 13.8 and coverage 53% - spread, not bias.
+- 2025 Italy: small error (5.7 s) but coverage 61% - the P10-P90 band is narrow there.
+- Bias is still one-sided: excluding red flags, 6 of the 8 new races are negative and the
+  combined mean signed D is -5.4 s. 2026 Japan (+2.0) and 2025 Bahrain (+2.3) are the
+  positive ones.
+- Not done (outside scope): re-fitting the old 20 with --all. The new races add same-circuit
+  references (bahrain, miami, hungaroring, monza, suzuka, rodriguez), so an --all refit could
+  shift old races' weather verdicts; that would also make the old 18 numbers stale.

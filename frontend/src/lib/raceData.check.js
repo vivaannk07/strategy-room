@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   addCallSeries,
   addStop,
+  buildPaceSeries,
   engineersRead,
   finishRows,
   formatDelta,
@@ -47,7 +48,50 @@ const driver = (overrides) => ({
 
 // A stop on the driver's last lap (retired in the pits) is dropped.
 const hamilton = driver({ actual_pit_stops: [{ lap: 7 }, { lap: 15 }], actual_laps_completed: 15 })
-assert.deepEqual(laps(initialStops(hamilton, 58)), [7])
+assert.deepEqual(laps(initialStops(hamilton, { total_laps: 58 })), [7])
+
+// Red flag (Mexico City 2026, flag on lap 46, change booked on 45): every car still
+// running at the flag gets one fixed free stop, whatever Jolpica booked for it.
+const mexico = { total_laps: 71, red_flag_laps: [46], free_change_laps: [45] }
+const stopsOf = (list) => list.map((s) => `${s.lap}${s.free ? 'F' : ''}`)
+const pit = (lap, duration_seconds) => ({ lap, duration_seconds })
+const mx = (pits, overrides = {}) => driver({ actual_pit_stops: pits, actual_laps_completed: 71, ...overrides })
+// Lead lap: the 0.0 on 45 becomes the free stop.
+assert.deepEqual(stopsOf(initialStops(mx([pit(27, 22.5), pit(45, 0)]), mexico)), ['27', '45F'])
+// A real stop on 44 (Hamilton) is kept next to it.
+assert.deepEqual(stopsOf(initialStops(mx([pit(28, 22.7), pit(44, 23.8), pit(45, 0)]), mexico)), ['28', '44', '45F'])
+// Lapped: 0.0 on 44 plus a 0.0 (Lawson) or 57s (Hirakawa) entry on 45 is one change.
+assert.deepEqual(stopsOf(initialStops(mx([pit(11, 22.9), pit(42, 22.6), pit(44, 0), pit(45, 0)]), mexico)), ['11', '42', '45F'])
+assert.deepEqual(
+  stopsOf(initialStops(mx([pit(35, 22.9), pit(43, 23.8), pit(44, 0), pit(45, 57.3), pit(59, 23)]), mexico)),
+  ['35', '43', '45F', '59'],
+)
+// Retired before the flag (Bottas, lap 42): no change. Out on the flag lap's predecessor: none either.
+assert.deepEqual(stopsOf(initialStops(mx([pit(30, 26.7)], { actual_laps_completed: 42 }), mexico)), ['30'])
+assert.deepEqual(stopsOf(initialStops(mx([], { actual_laps_completed: 45 }), mexico)), [])
+// Retired after it (Bearman, lap 47): gets it.
+assert.deepEqual(stopsOf(initialStops(mx([pit(40, 22.6), pit(45, 0)], { actual_laps_completed: 47 }), mexico)), ['40', '45F'])
+// No stop can follow the change onto the flag lap, by hand or by ADD STOP.
+const withFree = [{ lap: 27 }, { lap: 45, free: true }, { lap: 50 }]
+assert.deepEqual(stopLapBounds(withFree, 2, 71), { min: 47, max: 70 })
+// Edges 0,1 | 3,4 | 7: the flag lap (4) isn't room, so the new stop lands on 5.
+assert.deepEqual(laps(addStop([{ lap: 1 }, { lap: 3, free: true }], 7)), [1, 3, 5])
+assert.equal(addStop([{ lap: 1 }, { lap: 2, free: true }], 4), null)
+
+// Stoppage lap: the longer of the flag lap and the one before, over 3x the median.
+const mxLaps = (times) =>
+  Object.entries(times).map(([lap, t]) => ({ lap: Number(lap), position: 1, lap_time_seconds: t }))
+const lawson = mxLaps({ 43: 108.8, 44: 131.9, 45: 2289.8, 46: 174, 47: 121.4, 48: 81.6, 49: 80.9, 50: 80.5 })
+const verstappen = mxLaps({ 44: 84, 45: 139.5, 46: 2433.4, 47: 150, 48: 80.1, 49: 79.7, 50: 79.5 })
+const redPace = (rows) => buildPaceSeries(rows, [], [46]).filter((r) => r.red_flag).map((r) => r.lap)
+assert.deepEqual(redPace(lawson), [45])
+assert.deepEqual(redPace(verstappen), [46])
+assert.deepEqual(redPace(mxLaps({ 44: 82, 45: 84, 46: 83 })), [])
+assert.equal(buildPaceSeries(verstappen, [], [46]).find((r) => r.lap === 46).pace_seconds, null)
+assert.deepEqual(
+  timingGridCells(verstappen, [{ lap: 45 }], [46]).map((c) => c.kind),
+  ['pb', 'neutral', 'red', 'slower', 'pb', 'pb', 'fastest'],
+)
 
 assert.equal(stopDeltaLabel({ lap: 14 }, { lap: 16 }), '2 laps earlier than actual (L16)')
 assert.equal(stopDeltaLabel({ lap: 17 }, { lap: 16 }), '1 lap later than actual (L16)')
@@ -191,6 +235,7 @@ assert.deepEqual(lapRanges([]), [])
 // Race control: race detail's laps before any run; a result fills in an unfitted race.
 assert.equal(neutralisedStatus([]).text, 'CLEAR')
 assert.equal(neutralisedStatus([17, 18, 57, 58]).text, 'NEUTRALISED L17–18 · L57–58')
+assert.deepEqual(neutralisedStatus([3, 4, 5], [4]), { text: 'RED FLAG L4 · NEUTRALISED L3–5', tone: 'red' })
 assert.deepEqual(raceNeutralisedLaps({ neutralized_laps: [17, 18] }, null), [17, 18])
 assert.deepEqual(raceNeutralisedLaps({ neutralized_laps: [] }, result({}, { neutralized_laps: [40] })), [40])
 assert.deepEqual(raceNeutralisedLaps({}, null), [])
@@ -210,5 +255,11 @@ assert.deepEqual(
   ['L01 LIGHTS OUT', 'L03 VER RETIRED', 'L15 HAM RETIRED · ENGINE', 'L16 SAI PIT · 17.6s', 'L17 NEUTRALISED L17–18', 'L41 SAI PIT · 17.7s'],
 )
 assert.deepEqual(raceControlLog(race, null).map((r) => r.text), ['LIGHTS OUT', 'VER RETIRED', 'HAM RETIRED · ENGINE'])
+// A red flag replaces the driver's booked tyre change in the log.
+const italy = { red_flag_laps: [4], drivers: [{ ...race.drivers[0], actual_pit_stops: [{ lap: 3, duration_seconds: 0 }, { lap: 28, duration_seconds: 24.96 }] }] }
+assert.deepEqual(
+  raceControlLog(italy, italy.drivers[0], [3, 4]).map((r) => `${r.lap} ${r.text}`),
+  ['L01 LIGHTS OUT', 'L03 NEUTRALISED L3–4', 'L04 RED FLAG · FREE TYRE CHANGE', 'L28 SAI PIT · 25.0s'],
+)
 
 console.log('raceData.check: ok')

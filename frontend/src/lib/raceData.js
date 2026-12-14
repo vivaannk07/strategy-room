@@ -245,20 +245,24 @@ export function buildHypotheticalStrategy(driver, pitCall) {
  * into a flat line; the stops are drawn as markers instead. `tire_age` counts laps since
  * the last stop — knowable from the stop laps, unlike the compound.
  */
-export function buildPaceSeries(laps, pitStops) {
+export function buildPaceSeries(laps, pitStops, redFlagLaps = []) {
   const stopLaps = pitStops.map((stop) => stop.lap).sort((a, b) => a - b)
   const pitAffected = new Set(stopLaps.flatMap((lap) => [lap, lap + 1]))
+  const stoppage = stoppageLaps(laps, (row) => row.lap_time_seconds, redFlagLaps)
 
   return laps.map((row) => {
     const lastStop = stopLaps.findLast((lap) => lap < row.lap)
     const isPitLap = pitAffected.has(row.lap)
+    const redFlag = stoppage.has(row.lap)
 
     return {
       lap: row.lap,
       tire_age: row.lap - (lastStop ?? 0) - 1,
       is_pit_lap: isPitLap,
-      lap_time_seconds: row.lap_time_seconds,
-      pace_seconds: isPitLap ? null : row.lap_time_seconds,
+      red_flag: redFlag,
+      // The stoppage lap is 20-40 minutes long: never plotted, nor shown as a lap time.
+      lap_time_seconds: redFlag ? null : row.lap_time_seconds,
+      pace_seconds: isPitLap || redFlag ? null : row.lap_time_seconds,
     }
   })
 }
@@ -268,10 +272,12 @@ export function buildPaceSeries(laps, pitStops) {
  * median run's lap from `lap_by_lap`, `call_seconds` the same with the user's own in- and
  * out-laps left as gaps, as the actual line does with the real ones.
  */
-export function addCallSeries(rows, lapByLap, stopLaps) {
+export function addCallSeries(rows, lapByLap, stopLaps, redFlagLaps = []) {
   const pitAffected = new Set(stopLaps.flatMap((lap) => [lap, lap + 1]))
   const byLap = new Map(lapByLap.map((row) => [row.lap, row.hypothetical_lap_time_seconds]))
+  const stoppage = stoppageLaps(lapByLap, (row) => row.hypothetical_lap_time_seconds, redFlagLaps)
   return rows.map((row) => {
+    if (stoppage.has(row.lap)) return { ...row, call_lap_time_seconds: null, call_seconds: null }
     const time = byLap.get(row.lap) ?? null
     return { ...row, call_lap_time_seconds: time, call_seconds: pitAffected.has(row.lap) ? null : time }
   })
@@ -332,21 +338,67 @@ export function teamColor(constructorId) {
  * unknowable. A stop at or past the driver's last lap (an in-lap retirement) is dropped:
  * there would be no lap left to run the new tyre on.
  */
-export function initialStops(driver, totalLaps) {
-  const lastLap = driverLastLap(driver, totalLaps)
-  return driver.actual_pit_stops
-    .filter((stop) => stop.lap < lastLap)
+export function initialStops(driver, race) {
+  const lastLap = driverLastLap(driver, race.total_laps)
+  const own = driver.actual_pit_stops
+    .filter((stop) => stop.lap < lastLap && !isRedFlagChange(stop, race))
     .map((stop) => ({ lap: stop.lap, compound: DEFAULT_HYPOTHETICAL_COMPOUND }))
+  // A driver still running at the flag (who completed the flag lap) gets the change.
+  const free = (race.free_change_laps ?? [])
+    .filter((lap) => lap < lastLap)
+    .map((lap) => ({ lap, compound: DEFAULT_HYPOTHETICAL_COMPOUND, free: true }))
+  return [...own, ...free].sort((a, b) => a.lap - b.lap)
+}
+
+/** The driver's real stops that are their own, without the red-flag tyre change. */
+export function ownActualStops(driver, race) {
+  return driver.actual_pit_stops.filter((stop) => !isRedFlagChange(stop, race))
+}
+
+/**
+ * Whether a real stop is the field's red-flag tyre change rather than one of the driver's
+ * own. Jolpica books it on the lap before the flag (or on the flag lap itself). A car a
+ * lap down gets it two laps before the flag with no time, and sometimes a second entry on
+ * the next lap (Mexico City 2026: Lawson 0.0s on 44 and 45, Sainz 0.0s on 44 and 58.6s on
+ * 45). All of them are the one change.
+ */
+export function isRedFlagChange(stop, race) {
+  return (race.red_flag_laps ?? []).some(
+    (flag) =>
+      stop.lap === flag ||
+      stop.lap === flag - 1 ||
+      (stop.lap === flag - 2 && !stop.duration_seconds),
+  )
+}
+
+/**
+ * The laps holding a red-flag stoppage in one car's times. A car a lap down takes it on
+ * its own lap before the flag lap (Mexico City 2026: Lawson's lap 45, Verstappen's 46),
+ * so it's the longer of the two, provided it's over 3× the car's median lap, the same
+ * ratio the backend detects flags with. A car that stopped at the lap before has neither.
+ */
+export function stoppageLaps(rows, timeOf, redFlagLaps) {
+  const byLap = new Map(rows.map((row) => [row.lap, timeOf(row) ?? 0]))
+  const times = [...byLap.values()].filter((time) => time > 0).sort((a, b) => a - b)
+  const limit = 3 * (times[Math.floor(times.length / 2)] ?? Infinity)
+  const laps = new Set()
+  for (const flag of redFlagLaps) {
+    const lap = (byLap.get(flag - 1) ?? 0) > (byLap.get(flag) ?? 0) ? flag - 1 : flag
+    if (byLap.get(lap) > limit) laps.add(lap)
+  }
+  return laps
 }
 
 /**
  * The laps stop `index` can move between without crossing a neighbour: one past the
  * previous stop, one short of the next, and never on the last lap — the new tyre needs
- * at least one lap.
+ * at least one lap. A stop can't follow the red-flag change onto the flag lap either:
+ * a stop there is that same free change.
  */
 export function stopLapBounds(stops, index, lastLap) {
+  const previous = stops[index - 1]
   return {
-    min: (stops[index - 1]?.lap ?? 0) + 1,
+    min: (previous?.lap ?? 0) + (previous?.free ? 2 : 1),
     max: (stops[index + 1]?.lap ?? lastLap) - 1,
   }
 }
@@ -356,7 +408,8 @@ export function stopLapBounds(stops, index, lastLap) {
  * sensible; `null` when every lap that could hold a stop already does.
  */
 export function addStop(stops, lastLap) {
-  const edges = [0, ...stops.map((stop) => stop.lap), lastLap]
+  // The red-flag change also holds the flag lap after it (see `stopLapBounds`).
+  const edges = [0, ...stops.flatMap((stop) => (stop.free ? [stop.lap, stop.lap + 1] : [stop.lap])), lastLap]
   let best = null
   for (let i = 1; i < edges.length; i++) {
     const room = edges[i] - edges[i - 1] - 1
@@ -499,20 +552,24 @@ export function finishRows(distribution, limit = 6) {
 
 /**
  * One cell per recorded lap for the timing grid. `kind` is:
+ *   - `red`      the red-flag stoppage lap (see `stoppageLaps`)
  *   - `neutral`  lap 1, a stop's in-lap or out-lap, or a lap with no time
  *   - `fastest`  the driver's quickest remaining lap
  *   - `pb`       quicker than every earlier non-neutral lap — a personal best at that point
  *   - `slower`   everything else
  * The first clean lap is a personal best by definition: there's nothing earlier to beat.
  */
-export function timingGridCells(laps, pitStops) {
+export function timingGridCells(laps, pitStops, redFlagLaps = []) {
   const pitAffected = new Set(pitStops.flatMap((stop) => [stop.lap, stop.lap + 1]))
-  const neutral = (row) => row.lap === 1 || pitAffected.has(row.lap) || row.lap_time_seconds == null
+  const stoppage = stoppageLaps(laps, (row) => row.lap_time_seconds, redFlagLaps)
+  const neutral = (row) =>
+    row.lap === 1 || pitAffected.has(row.lap) || stoppage.has(row.lap) || row.lap_time_seconds == null
   const fastest = fastestLap(laps.filter((row) => !neutral(row)))
 
   let best = Infinity
   return laps.map((row) => {
     const cell = { lap: row.lap, time: row.lap_time_seconds }
+    if (stoppage.has(row.lap)) return { ...cell, kind: 'red' }
     if (neutral(row)) return { ...cell, kind: 'neutral' }
     const isPb = row.lap_time_seconds < best
     best = Math.min(best, row.lap_time_seconds)
@@ -549,10 +606,15 @@ export function raceNeutralisedLaps(race, result) {
   return result?.simulated.neutralized_laps ?? []
 }
 
-/** The race-control chip. There's no flag feed: neutralised laps, or CLEAR. */
-export function neutralisedStatus(laps) {
-  if (laps.length === 0) return { text: 'CLEAR', tone: 'clear' }
-  return { text: `NEUTRALISED ${lapRanges(laps).join(' · ')}`, tone: 'neutralised' }
+/** The race-control chip: red flags first, then neutralised laps, or CLEAR. */
+export function neutralisedStatus(laps, redFlagLaps = []) {
+  const neutralised = laps.length ? `NEUTRALISED ${lapRanges(laps).join(' · ')}` : null
+  if (redFlagLaps.length) {
+    const red = `RED FLAG ${lapRanges(redFlagLaps).join(' · ')}`
+    return { text: neutralised ? `${red} · ${neutralised}` : red, tone: 'red' }
+  }
+  if (neutralised) return { text: neutralised, tone: 'neutralised' }
+  return { text: 'CLEAR', tone: 'clear' }
 }
 
 const pad2 = (lap) => `L${String(lap).padStart(2, '0')}`
@@ -563,9 +625,11 @@ const driverCode = (driver) =>
  * The race-control log, from the race detail and nothing else: lights out, every
  * retirement on the lap the driver last completed (with the reason when Jolpica gives one
  * more specific than "Retired"), the selected driver's real stops with their pit-lane
- * time, and the neutralised laps from a simulation result when there is one. In lap order.
+ * time, the neutralised laps from a simulation result when there is one, and each red
+ * flag, which stands in for the field's tyre change Jolpica books as a pit stop. In lap
+ * order.
  *
- * `tone` is `clear` | `out` | `pit` | `neutralised`.
+ * `tone` is `clear` | `out` | `pit` | `neutralised` | `red`.
  */
 export function raceControlLog(race, driver, neutralizedLaps = []) {
   const rows = [{ lap: 1, order: 0, text: 'LIGHTS OUT', tone: 'clear' }]
@@ -577,7 +641,7 @@ export function raceControlLog(race, driver, neutralizedLaps = []) {
   }
 
   if (driver) {
-    for (const stop of driver.actual_pit_stops) {
+    for (const stop of ownActualStops(driver, race)) {
       rows.push({
         lap: stop.lap,
         order: 1,
@@ -589,6 +653,9 @@ export function raceControlLog(race, driver, neutralizedLaps = []) {
 
   for (const range of lapRangePairs(neutralizedLaps)) {
     rows.push({ lap: range[0], order: 0.5, text: `NEUTRALISED ${rangeLabel(range)}`, tone: 'neutralised' })
+  }
+  for (const lap of race.red_flag_laps ?? []) {
+    rows.push({ lap, order: 0.6, text: 'RED FLAG · FREE TYRE CHANGE', tone: 'red' })
   }
 
   return rows

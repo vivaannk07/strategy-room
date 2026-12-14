@@ -44,6 +44,7 @@ __all__ = [
     "RacePaceModel",
     "StintFit",
     "compute_pace_model",
+    "detect_red_flag_laps",
     "segment_stints",
 ]
 
@@ -73,6 +74,17 @@ DEFAULT_FUEL_EFFECT = 0.055
 # --- Step B: filtering -----------------------------------------------------
 # A lap whose field median exceeds this multiple of the local baseline is neutralized.
 NEUTRALIZATION_RATIO = 1.15
+# Confirmed safety cars the detector misses, added by hand per race, restart lap
+# included. One-off corrections, not a rule: a race listed here is no longer a blind test.
+#   2026 R19 Mexico City: laps 59-62 run 1.28-1.44x green, 63 is the restart.
+CONFIRMED_NEUTRALIZED_LAPS: dict[tuple[int, int], range] = {
+    (2026, 19): range(59, 64),
+}
+# A lap whose field median (every car, out-laps included) exceeds this multiple of the
+# race's green reference pace held a red-flag stoppage. Read at load time, not stored, so
+# it needs no migration and no refit. Cached dry races top out under 2x; the two red flags
+# cached so far sit at 22x and 29x.
+RED_FLAG_RATIO = 3.0
 # Half-width of the rolling window the baseline is taken over.
 NEUTRALIZATION_WINDOW = 5
 # A block of slow laps no longer than this is a neutralization on length alone, with no
@@ -277,6 +289,24 @@ def _field_median_by_lap(
             if 1 <= lap <= last_lap:
                 per_lap.setdefault(lap, []).append(seconds)
     return {lap: median(values) for lap, values in per_lap.items() if values}
+
+
+def detect_red_flag_laps(
+    lap_times: dict[str, dict[int, float]], green_reference_pace: float | None
+) -> list[int]:
+    """Laps whose field median is over `RED_FLAG_RATIO` x the green reference pace.
+
+    Every car counts, out-laps included: Jolpica books the red-flag tyre change as a pit
+    stop for the whole field, so the stoppage lap is everyone's out-lap.
+    """
+    if not green_reference_pace:
+        return []
+    last_lap = max((lap for times in lap_times.values() for lap in times), default=0)
+    field_median = _field_median_by_lap(lap_times, last_lap)
+    return sorted(
+        lap for lap, seconds in field_median.items()
+        if seconds > green_reference_pace * RED_FLAG_RATIO
+    )
 
 
 def _consecutive_runs(laps: set[int]) -> list[list[int]]:
@@ -814,6 +844,7 @@ def compute_pace_model(
     pit_wave = _pit_wave_by_lap(lap_times, pit_laps, last_lap)
     slow_share = _slow_share_by_lap(lap_times, pit_laps, last_lap)
     neutralized = _detect_neutralized_laps(field_median, dispersion, pit_wave, slow_share)
+    neutralized.update(CONFIRMED_NEUTRALIZED_LAPS.get((season, round_), ()))
     green_reference = _green_reference_pace(field_median, neutralized)
     conditions = _detect_conditions(field_median, neutralized, circuit_reference_pace)
 

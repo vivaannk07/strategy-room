@@ -78,7 +78,7 @@ export default function PitWallPage() {
   const strategyKey = race && driver ? `${race.season}/${race.round}/${driver.driver_id}` : null
   const [edited, setEdited] = useState({ key: null, stops: [] })
   const stops =
-    edited.key === strategyKey ? edited.stops : driver ? initialStops(driver, race.total_laps) : []
+    edited.key === strategyKey ? edited.stops : driver ? initialStops(driver, race) : []
   const setStops = (next) => setEdited({ key: strategyKey, stops: next })
 
   // The simulation only runs on RUN. `run` is the request that was sent plus the race and
@@ -228,10 +228,10 @@ export default function PitWallPage() {
           <SimOutput sim={sim} onChangeRace={() => setPickerOpen(true)} className="px-4!" />
           {race && driver ? (
             <>
-              <LapTimeTrace driver={driver} laps={driverLaps} call={driverResult} stale={sim.stale} />
+              <LapTimeTrace race={race} driver={driver} laps={driverLaps} call={driverResult} stale={sim.stale} />
               <TrackPanel race={race} />
               <RaceControl race={race} driver={driver} result={raceResult} />
-              <LapTimingGrid driver={driver} laps={driverLaps} />
+              <LapTimingGrid race={race} driver={driver} laps={driverLaps} />
             </>
           ) : (
             <div className="bg-panel">{pending}</div>
@@ -280,7 +280,7 @@ export default function PitWallPage() {
             </section>
             {race && driver ? (
               <>
-                <LapTimeTrace driver={driver} laps={driverLaps} call={driverResult} stale={sim.stale} />
+                <LapTimeTrace race={race} driver={driver} laps={driverLaps} call={driverResult} stale={sim.stale} />
                 <div className="flex flex-wrap gap-px">
                   <TrackPanel race={race} className="min-w-0 flex-[3_1_300px]" />
                   <RaceControl
@@ -290,7 +290,7 @@ export default function PitWallPage() {
                     className="flex-[2_1_240px]"
                   />
                 </div>
-                <LapTimingGrid driver={driver} laps={driverLaps} />
+                <LapTimingGrid race={race} driver={driver} laps={driverLaps} />
               </>
             ) : (
               <div className="bg-panel">{pending}</div>

@@ -237,6 +237,75 @@ were replayed (`neutralized_laps`) and how many submitted stops fall on one
 Step B): a neutralisation it misses is modeled as a green lap, one it invents is replayed
 at the field's recorded pace for that lap.
 
+**Hand-corrected races.** A confirmed safety car that detection misses can be added by
+hand in `CONFIRMED_NEUTRALIZED_LAPS` (`pace_model.py`). It is merged into the detected laps
+inside `compute_pace_model`, so the tyre fit drops those laps too. This is a per-race fix,
+not a rule change: the detection thresholds and `MODEL_VERSION` stay as they are. The only
+entry so far is **2026 Mexico City (round 19), laps 59–63** (59–62 run 1.28–1.44× green
+pace, 63 is the restart). That race's backtest (mean |Δ| 122.0s → 9.1s, P10–P90 coverage
+0% → 47%) was fixed by hand, so it doesn't count as a blind accuracy test.
+
+## Step 5b — Red flags
+A red flag stops the race, and the whole stoppage (20–40 minutes) is booked inside one lap's
+recorded time. Replaying it like a safety car isn't enough: on that lap the whole field is
+on its out-lap (see below), so there is no clean lap to replay, and the stoppage used to be
+modeled at green pace (2026 Italy came out −1897s, 2026 Mexico City −2449s).
+
+- **Detection.** A lap whose field median (every car, out-laps included) is over
+  `RED_FLAG_RATIO` (3.0) × the race's `green_reference_pace` is a red-flag lap. Worked out
+  when the race loads (`RaceBaseline.red_flag_laps`), not stored, so no migration and no
+  refit. Cached dry races peak under 2×; Italy 2026 lap 4 reads 22.7×, Mexico City 2026
+  lap 46 reads 29.4×.
+- **Only the running order survives.** After the first changed lap, the laps from the red
+  flag to the **handover lap** aren't modeled. The handover lap is the last lap of the
+  neutralised block the flag sits in (Italy lap 7, Mexico City lap 48), or the driver's
+  last lap if that comes first. The driver keeps their position going into the flag
+  (cumulative time against the rivals at the end of the lap before it) and follows the
+  real cumulative time of that position through the block: the field's real times at
+  each lap, the driver's own included, sorted, and the one at that position. The block
+  laps' times in `lap_by_lap` are the differences between those.
+
+  The handover isn't at the end of the red-flag lap because the gaps haven't closed by
+  then: the field is still 55s (Italy) and 42s (Mexico City) from first to last. They
+  close behind the restart safety car one or two laps later (11–14s).
+- **Stops inside the block still cost.** A stop after the flag but on or before the
+  handover lap is priced as usual (Step 5, a neutralised lap) and added on top of the
+  handed-over time, and from that lap the position comes from cumulative time again, so
+  it costs places too. Stops before the flag only count through the position going in.
+- **The tyre change is free.** Jolpica books the field's red-flag tyre change as a pit
+  stop, with no duration, on the lap **before** the red-flag lap (Italy: 21 stops on lap 3,
+  flag on lap 4; Mexico City: 14 lead-lap stops on lap 45, flag on lap 46). A stop on the
+  red-flag lap or the lap before costs nothing, and both give the same tyre age: a stop
+  on the flag lap counts as made on the lap before, which is where Jolpica books the real
+  one. A free stop draws no under-SC stop cost either, so for the same seed the two give
+  identical runs. These stops don't count as in- or out-laps, so the cars' own laps around the flag
+  replay normally, and they are kept out of the pit-loss and under-SC stop-cost samples.
+
+What this means for a strategy, by where the stop goes (Norris, Italy 2026, paired median
+vs the replay of his real stop on lap 3): lap 2, +8s (P6 to P16 going in, and the order
+holds); laps 3 and 4, 0 (free); laps 5–7, +15 to +16s (an under-SC stop into a field 14s
+long, P21 at the handover); laps 8–9, +20 to +22s (a full green stop). Colapinto's are
+within a second of these.
+
+Known limits:
+
+- **Real stops land on the real total at the handover lap on average, not exactly.**
+  Places really do change under the restart safety car and on the restart lap (Italy
+  2026: Colapinto P4 going in, P16 at lap 7). The handover keeps the position going in,
+  so a driver who lost places there is handed a faster slot and one who gained is handed
+  a slower one. With real laps up to the flag, the error at the handover lap averages
+  0.00s in Italy and +0.28s in Mexico City (mean absolute 1.4s and 1.3s, worst 7.9s and
+  3.4s). A driver whose position going in matches the one at the handover lands on their
+  real total exactly (6 of 21 in Italy, 8 of 18 in Mexico City).
+- **Lapped cars.** A car a lap down when the flag comes out takes the stoppage on its own
+  lap N−1, and Jolpica books its tyre change on N−2 with no time (Mexico City 2026: five
+  cars, changes on lap 44), usually with a second entry on N−1. `RaceBaseline.stop_laps`
+  moves that untimed N−2 booking to N−1, the free lap, so it is the one free change, the
+  replay of the real stops matches the strategy the Pit Wall seeds (one free change on
+  N−1), and the car's lap N−2 is no longer read as an in-lap.
+- **A red flag on lap 1** has no order going in, and the car is put on pole. No cached
+  race has one.
+
 ## Step 6 — Monte Carlo
 Run Steps 1–5 end to end **~500 times** per request, re-rolling the pit-loss and degradation samples each time. Collect:
 - Mean and median total race time, and the 10th/90th percentile band

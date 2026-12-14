@@ -11,6 +11,7 @@ cast to `float` here so the response models never see a Decimal.
 from __future__ import annotations
 
 from collections import defaultdict
+from functools import cached_property
 from statistics import median
 
 import psycopg
@@ -18,7 +19,13 @@ import psycopg
 from app.db import connect
 from app.ingest import ingest_race
 from app.jolpica import RaceNotFoundError
-from app.pace_model import MODEL_VERSION, RacePaceModel, StintFit, compute_pace_model
+from app.pace_model import (
+    MODEL_VERSION,
+    RacePaceModel,
+    StintFit,
+    compute_pace_model,
+    detect_red_flag_laps,
+)
 from app.schemas import DriverLap, PitStop, RaceDetail, RaceDriver, RaceSummary
 
 __all__ = [
@@ -216,10 +223,20 @@ def load_race_detail(conn: psycopg.Connection, season: int, round_: int) -> Race
 
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT neutralized_laps FROM race_pace_models WHERE race_season = %s AND race_round = %s",
+            "SELECT neutralized_laps, green_reference_pace_seconds FROM race_pace_models "
+            "WHERE race_season = %s AND race_round = %s",
             (season, round_),
         )
         fitted = cur.fetchone()
+        cur.execute(
+            "SELECT driver_id, lap_number, lap_time_seconds FROM laps "
+            "WHERE race_season = %s AND race_round = %s AND lap_time_seconds IS NOT NULL",
+            (season, round_),
+        )
+        lap_times: dict[str, dict[int, float]] = defaultdict(dict)
+        for driver_id, lap_number, seconds in cur.fetchall():
+            lap_times[driver_id][lap_number] = float(seconds)
+    red_flags = detect_red_flag_laps(lap_times, _f(fitted[1]) if fitted else None)
 
     # Derived on ingest from the winner's lap count; recompute if an older row lacks it.
     total_laps = rows[0][6]
@@ -236,6 +253,8 @@ def load_race_detail(conn: psycopg.Connection, season: int, round_: int) -> Race
         total_laps=total_laps,
         drivers=drivers,
         neutralized_laps=list(fitted[0] or []) if fitted else [],
+        red_flag_laps=red_flags,
+        free_change_laps=[lap - 1 for lap in red_flags if lap > 1],
     )
 
 
@@ -302,11 +321,12 @@ class RaceBaseline:
         lap_times: dict[str, dict[int, float]],
         lap_positions: dict[str, dict[int, int]],
         pit_laps: dict[str, list[int]],
-        pit_durations: list[float],
+        pit_durations: list[tuple[int, float]],
         laps_completed: dict[str, int],
         finish_time_ms: dict[str, int | None],
         constructors: dict[str, str] | None = None,
         pace_model: RacePaceModel | None = None,
+        untimed_pit_laps: dict[str, set[int]] | None = None,
     ) -> None:
         self.season = season
         self.round = round_
@@ -316,6 +336,9 @@ class RaceBaseline:
         self.lap_positions = lap_positions
         self.pit_laps = pit_laps
         self.pit_durations = pit_durations
+        # Stops Jolpica booked with no duration, per driver: how a lapped car's red-flag
+        # tyre change shows up (see `stop_laps`).
+        self.untimed_pit_laps = untimed_pit_laps or {}
         self.laps_completed = laps_completed
         self.finish_time_ms = finish_time_ms
         # Constructor is what the tier-2 fallback resolves a team-mate through.
@@ -323,6 +346,40 @@ class RaceBaseline:
         # None means the fit has never been computed for this race, which the engine
         # reads as tier 4 (the generic compound table).
         self.pace_model = pace_model
+
+    @cached_property
+    def red_flag_laps(self) -> list[int]:
+        """Laps that held a red-flag stoppage (simulation-logic.md Step 5b)."""
+        green = self.pace_model.green_reference_pace if self.pace_model else None
+        return detect_red_flag_laps(self.lap_times, green)
+
+    @cached_property
+    def free_stop_laps(self) -> set[int]:
+        """A stop here is the red-flag tyre change: free, and not a pit stop at all.
+
+        Jolpica books that change on the lap before the stoppage, so both count.
+        """
+        return {lap for flag in self.red_flag_laps for lap in (flag - 1, flag)}
+
+    def stop_laps(self, driver_id: str) -> set[int]:
+        """The driver's recorded stop laps, with the red-flag tyre change on the free lap.
+
+        A car a lap down at the flag has its change booked with no time two laps before
+        the flag (Mexico City 2026: five cars on lap 44, flag on 46), usually alongside
+        a second entry on the lap before it. It's the same change as the field's, so it
+        moves to the lap before the flag, which keeps the replay of the real stops equal
+        to the strategy the Pit Wall seeds for that driver.
+        """
+        untimed = self.untimed_pit_laps.get(driver_id, set())
+        flags = set(self.red_flag_laps)
+        return {
+            lap + 1 if lap in untimed and lap + 2 in flags else lap
+            for lap in self.pit_laps.get(driver_id, [])
+        }
+
+    def real_stops(self, driver_id: str) -> set[int]:
+        """The driver's recorded stops that cost pit-lane time."""
+        return self.stop_laps(driver_id) - self.free_stop_laps
 
     def has_driver(self, driver_id: str) -> bool:
         return driver_id in self.laps_completed
@@ -395,12 +452,15 @@ def load_race_baseline(conn: psycopg.Connection, season: int, round_: int) -> Ra
             (season, round_),
         )
         pit_laps: dict[str, list[int]] = defaultdict(list)
-        pit_durations: list[float] = []
+        pit_durations: list[tuple[int, float]] = []
+        untimed_pit_laps: dict[str, set[int]] = defaultdict(set)
         for driver_id, lap, duration in cur.fetchall():
             pit_laps[driver_id].append(lap)
             seconds = _f(duration)
             if seconds is not None:
-                pit_durations.append(seconds)
+                pit_durations.append((lap, seconds))
+            else:
+                untimed_pit_laps[driver_id].add(lap)
 
     if total_laps is None:
         total_laps = max(laps_completed.values(), default=0)
@@ -414,6 +474,7 @@ def load_race_baseline(conn: psycopg.Connection, season: int, round_: int) -> Ra
         lap_positions=dict(lap_positions),
         pit_laps=dict(pit_laps),
         pit_durations=pit_durations,
+        untimed_pit_laps=dict(untimed_pit_laps),
         laps_completed=laps_completed,
         finish_time_ms=finish_time_ms,
         constructors=constructors,

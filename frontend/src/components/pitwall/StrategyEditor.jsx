@@ -5,6 +5,7 @@ import {
   buildStints,
   driverLastLap,
   formatStopCount,
+  ownActualStops,
   stopDeltaLabel,
   stopLapBounds,
   teamColor,
@@ -98,6 +99,15 @@ function Stepper({ label, lap, bounds, onChange }) {
   )
 }
 
+/** The red-flag change's lap, where the stepper would be: it can't move. */
+function FixedLap({ lap }) {
+  return (
+    <span className="block w-[136px] text-center font-mono text-[17px] font-bold tabular-nums md:w-[152px] md:text-lg">
+      L{lap}
+    </span>
+  )
+}
+
 function TyrePicker({ label, compound, onChange }) {
   return (
     <div role="group" aria-label={`${label}: tyre fitted`} className="flex gap-1.5 md:gap-2">
@@ -180,6 +190,7 @@ export default function StrategyEditor({ race, driver, stops, onChange, compact,
     lastLap,
   )
   const withStop = addStop(stops, lastLap)
+  const ownActual = ownActualStops(driver, race)
 
   const update = (index, patch) =>
     onChange(stops.map((stop, i) => (i === index ? { ...stop, ...patch } : stop)))
@@ -225,34 +236,47 @@ export default function StrategyEditor({ race, driver, stops, onChange, compact,
 
       <div className="flex flex-col gap-px border border-line bg-line md:mt-[22px]">
         {stops.map((stop, index) => {
-          const label = `Stop ${index + 1}`
+          // The red-flag change is fixed: no stepper, no remove, and it isn't numbered,
+          // so "Stop n" still lines up with the driver's nth stop of their own.
+          const own = stops.slice(0, index).filter((s) => !s.free).length
+          const label = stop.free ? 'Red flag: free change' : `Stop ${own + 1}`
           return (
             <div
               key={index}
               className="flex flex-col gap-2 bg-panel-2 px-3 py-2.5 md:flex-row md:flex-wrap md:items-center md:gap-4 md:px-3.5 md:py-3"
             >
               <div className="flex items-center gap-3 md:contents">
-                <span className="label-mono w-14 shrink-0 text-text md:order-1">{label}</span>
-                <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted md:order-4 md:flex-[1_1_140px] md:text-xs">
-                  {stopDeltaLabel(stop, driver.actual_pit_stops[index])}
-                </span>
-                <button
-                  type="button"
-                  aria-label={`Remove ${label.toLowerCase()}`}
-                  onClick={() => onChange(stops.filter((_, i) => i !== index))}
-                  className="min-h-11 shrink-0 border border-line-2 px-3 font-mono text-xs text-muted active:bg-line md:order-5"
+                <span
+                  className={`label-mono shrink-0 md:order-1 ${stop.free ? 'text-accent-text' : 'w-14 text-text'}`}
                 >
-                  REMOVE
-                </button>
+                  {label}
+                </span>
+                <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted md:order-4 md:flex-[1_1_140px] md:text-xs">
+                  {stop.free ? 'Lap fixed' : stopDeltaLabel(stop, ownActual[own])}
+                </span>
+                {!stop.free && (
+                  <button
+                    type="button"
+                    aria-label={`Remove ${label.toLowerCase()}`}
+                    onClick={() => onChange(stops.filter((_, i) => i !== index))}
+                    className="min-h-11 shrink-0 border border-line-2 px-3 font-mono text-xs text-muted active:bg-line md:order-5"
+                  >
+                    REMOVE
+                  </button>
+                )}
               </div>
               <div className="flex items-center justify-between gap-3 md:contents">
                 <div className="md:order-2">
-                  <Stepper
-                    label={label}
-                    lap={stop.lap}
-                    bounds={stopLapBounds(stops, index, lastLap)}
-                    onChange={(lap) => setLap(index, lap)}
-                  />
+                  {stop.free ? (
+                    <FixedLap lap={stop.lap} />
+                  ) : (
+                    <Stepper
+                      label={label}
+                      lap={stop.lap}
+                      bounds={stopLapBounds(stops, index, lastLap)}
+                      onChange={(lap) => setLap(index, lap)}
+                    />
+                  )}
                 </div>
                 <div className="md:order-3">
                   <TyrePicker

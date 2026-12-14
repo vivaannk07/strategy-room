@@ -117,7 +117,9 @@ Used to populate the Strategy Builder and as the baseline for comparison.
       "actual_finish_time_seconds": 4480.727
     }
   ],
-  "neutralized_laps": []
+  "neutralized_laps": [],
+  "red_flag_laps": [],
+  "free_change_laps": []
 }
 ```
 
@@ -125,6 +127,13 @@ Used to populate the Strategy Builder and as the baseline for comparison.
   VSC (plus restart laps), so the UI can show race control before any simulation. `[]`
   when the race has no pace model yet (it is fitted on the first simulate) or had no
   neutralisation. Australia 2024 returns `[17, 18, 57, 58]`.
+- `red_flag_laps` — laps that held a red-flag stoppage: field median over 3× the race's
+  green reference pace (simulation-logic.md Step 5b). Worked out from the cached laps on
+  every request; `[]` with no pace model or no red flag. Italy 2026 returns `[4]`, Mexico
+  City 2026 `[46]`.
+- `free_change_laps` — the lap before each red flag, which is where Jolpica books the
+  field's red-flag tyre change (Italy 2026 `[3]`, Mexico City 2026 `[45]`). A simulated
+  stop on a free-change lap or a red-flag lap costs nothing.
 - `total_laps` is derived — Jolpica has no such field. Use the winner's `Results[].laps`
   (equivalently `max(Results[].laps)`).
 - `actual_finish_time_seconds` is `Time.millis / 1000`, and is `null` for any driver with
@@ -269,7 +278,11 @@ where the number came from.
   Each such stop is priced at what stopping under neutralisation really cost the cars that
   did it in this race (in-lap + out-lap against the non-pitting field), falling back to
   15–18s off the pit-lane loss only if nobody did. Stops on green laps pay the full loss.
-  There are no random safety cars — see simulation-logic.md Step 5.
+  There are no random safety cars — see simulation-logic.md Step 5. A stop on a red-flag
+  or free-change lap is free and isn't priced this way (Step 5b); it still counts here,
+  since red-flag laps are neutralised too. Through a red flag, `lap_by_lap` follows the
+  real times of the position the driver held going in, up to the end of the neutralised
+  block around it (Step 5b), so the red-flag lap's time includes the stoppage.
 - `delta_vs_actual_seconds` — mean simulated time minus the recorded finish time. Includes
   the model's own bias for this driver and race (see simulation-logic.md Step 6).
 - `control` — the driver's **actual** stop laps, all on medium, run through the same model

@@ -5,6 +5,14 @@ const TONE_TEXT = {
   out: 'text-accent-text',
   pit: 'text-text',
   neutralised: 'text-yellow',
+  red: 'font-bold text-accent-text',
+}
+
+// Chip per tone: a red flag is red and filled, a safety car yellow, a clear race green.
+const CHIP = {
+  red: 'border border-accent bg-selected text-accent-text',
+  neutralised: 'border border-yellow/40 bg-[#1F1A05] text-yellow',
+  clear: 'border border-[#1F4D33] bg-[#0F1F17] text-green',
 }
 
 /**
@@ -17,7 +25,7 @@ const TONE_TEXT = {
  */
 export default function RaceControl({ race, driver, result, className = '' }) {
   const neutralised = raceNeutralisedLaps(race, result)
-  const status = neutralisedStatus(neutralised)
+  const status = neutralisedStatus(neutralised, race.red_flag_laps ?? [])
   const log = raceControlLog(race, driver, neutralised)
 
   return (
@@ -27,11 +35,7 @@ export default function RaceControl({ race, driver, result, className = '' }) {
     >
       <h2 className="label-mono">Race control</h2>
       <div
-        className={`px-2 py-2.5 text-center font-mono text-[11px] font-bold ${
-          status.tone === 'neutralised'
-            ? 'border border-yellow/40 bg-[#1F1A05] text-yellow'
-            : 'border border-[#1F4D33] bg-[#0F1F17] text-green'
-        }`}
+        className={`px-2 py-2.5 text-center font-mono text-[11px] font-bold ${CHIP[status.tone]}`}
       >
         {status.text}
       </div>

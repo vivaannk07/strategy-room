@@ -43,6 +43,9 @@ const THEMES = {
 /** Pit Wall accent: "Your call" lines and markers. */
 const CALL_COLOR = '#FF3B30'
 
+/** The red-flag stoppage marker: darker and solid, so it can't pass for a your-call stop. */
+export const RED_FLAG_COLOR = '#B3261E'
+
 /** Lap ticks that stay readable at 390px: every tenth lap, plus the last one. */
 function lapTicks(laps) {
   const last = laps.at(-1)?.lap ?? 0
@@ -101,7 +104,8 @@ function PaceTooltip({ active, payload, theme }) {
         </p>
       )}
       <p className="mt-1 text-[0.7rem] text-neutral-400">{age}</p>
-      {row.is_pit_lap && (
+      {row.red_flag && <p className="mt-1 text-[0.7rem] text-red-400">Red flag stoppage — not plotted</p>}
+      {row.is_pit_lap && !row.red_flag && (
         <p className="mt-1 text-[0.7rem] text-red-400">
           {theme.bridgePits ? 'Pit lap — left off the line' : 'Pit in/out lap — shown as a gap'}
         </p>
@@ -196,6 +200,17 @@ export default function LapPaceChart({
               }}
             />
           ))}
+
+          {/*
+            The stoppage lap: a gap in the line, marked solid so it doesn't read as missing
+            data. Unlabelled, since it sits next to the stops either side of it; the
+            caller's legend names it (RED_FLAG_COLOR).
+          */}
+          {laps
+            .filter((row) => row.red_flag)
+            .map((row) => (
+              <ReferenceLine key={`red-${row.lap}`} x={row.lap} stroke={RED_FLAG_COLOR} strokeWidth={2} />
+            ))}
 
           {callStops?.map((lap) => (
             <ReferenceLine

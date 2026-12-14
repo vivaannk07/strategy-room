@@ -140,6 +140,11 @@ function Headline({ data, run, size }) {
           ? `vs real race: retired L${retiredLap}, no race time`
           : `vs real race ${formatDelta(vsActual)} (mean, incl. model bias)`}
       </div>
+      {run.race.red_flag_laps?.length > 0 && (
+        <p className="mt-1 font-mono text-[11px] leading-snug text-text-2">
+          Red flag race: gaps reset at the restart, so time gained before the flag mostly disappears.
+        </p>
+      )}
     </div>
   )
 }

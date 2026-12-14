@@ -60,6 +60,11 @@ class RaceDetail(RaceSummary):
     drivers: list[RaceDriver]
     # SC/VSC laps detected by the race's pace model; [] until the race has been fitted.
     neutralized_laps: list[int] = Field(default_factory=list)
+    # Laps that held a red-flag stoppage; [] for most races.
+    red_flag_laps: list[int] = Field(default_factory=list)
+    # The lap before each red flag, which is where Jolpica books the field's tyre change.
+    # A stop on a free-change lap or a red-flag lap costs nothing.
+    free_change_laps: list[int] = Field(default_factory=list)
 
 
 class DriverLap(BaseModel):
