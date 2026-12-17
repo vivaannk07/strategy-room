@@ -1,5 +1,9 @@
 # Strategy Room
 
+**Live demo:** https://strategy-room-theta.vercel.app
+
+Backend runs on Render's free tier and is kept awake by a pinger; if the first request is slow, wait about a minute.
+
 ## What it is
 
 Strategy Room lets you pick a real past Formula 1 race, change one driver's pit stops (which
