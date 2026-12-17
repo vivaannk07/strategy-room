@@ -5,6 +5,7 @@ all-strings camelCase payloads happens in the (not yet written) ingest layer.
 """
 
 import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -12,6 +13,12 @@ from pydantic import BaseModel, Field
 # unknown compound can be rejected with a 400, as the contract specifies, instead of
 # FastAPI's default 422 for a type mismatch.
 COMPOUNDS = ("soft", "medium", "hard", "intermediate", "wet")
+
+# How a driver's race ended, from the result's status and position text (see
+# `repository.finish_status`).
+FinishStatus = Literal["classified", "retired", "disqualified", "did_not_start"]
+# The race's fitted conditions; null when it has no pace model yet.
+Conditions = Literal["dry", "mixed"] | None
 
 
 class RaceSummary(BaseModel):
@@ -23,6 +30,10 @@ class RaceSummary(BaseModel):
     circuit_id: str
     circuit_name: str
     date: datetime.date
+    conditions: Conditions = None
+    # False only for a race fitted as mixed, which POST /api/simulate refuses with a 409.
+    # An unfitted race is fitted on its first simulate, so it counts as simulatable.
+    simulatable: bool = False
 
 
 class PitStop(BaseModel):
@@ -47,6 +58,7 @@ class RaceDriver(BaseModel):
     actual_finish_position: int
     actual_position_text: str
     actual_status: str
+    finish_status: FinishStatus
     actual_laps_completed: int
     # null for any driver with no Time object upstream (retirements).
     actual_finish_time_seconds: float | None
@@ -89,8 +101,9 @@ class SimulationRequest(BaseModel):
     season: int
     round: int
     driver_id: str
+    # At most simulation.MAX_STOPS, checked there so too many is a 400 like other bad strategies.
     strategy: list[StrategyStop]
-    num_simulations: int = Field(500, ge=1, le=5000)
+    num_simulations: int = Field(500, ge=1, le=1000)
 
 
 class ControlSummary(BaseModel):
@@ -107,8 +120,10 @@ class PairedSummary(BaseModel):
     median_seconds: float
     p10_seconds: float
     p90_seconds: float
-    # Share of runs where the strategy's total time was strictly lower (0..1).
+    # Share of runs where the strategy's total time was strictly lower / strictly higher
+    # (0..1). The rest are exact ties.
     faster_share: float
+    slower_share: float
 
 
 class SimulationSummary(BaseModel):
@@ -188,6 +203,7 @@ class SimulationResponse(BaseModel):
     season: int
     round: int
     driver_id: str
+    finish_status: FinishStatus
     baseline_time_seconds: float | None
     simulated: SimulationSummary
     # Median run only, not all iterations — this feeds the Compare view chart.

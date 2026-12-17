@@ -22,7 +22,9 @@ import hashlib
 import json
 import random
 from bisect import bisect_left
+from collections import Counter
 from dataclasses import dataclass, replace
+from itertools import accumulate
 from statistics import fmean, median, pstdev, quantiles, stdev
 
 from app.pace_model import (
@@ -158,8 +160,17 @@ GREEN_FLAG_TOLERANCE = 1.07
 # ---------------------------------------------------------------------------
 
 
+MAX_STOPS = 10
+
+
 def validate_strategy(strategy: list[StrategyStop], total_laps: int) -> None:
-    """Contract's 400 cases: pit lap outside race length, unknown compound."""
+    """Contract's 400 cases: too many stops, unknown compound, pit lap outside the race,
+    two stops on one lap. A stop on the final lap or after a retired driver's last lap
+    needs the driver's laps, so it is checked in `run_simulation`."""
+    if len(strategy) > MAX_STOPS:
+        raise InvalidStrategyError(
+            f"{len(strategy)} pit stops submitted; at most {MAX_STOPS} are allowed."
+        )
     seen: set[int] = set()
     for stop in strategy:
         if stop.compound_in not in COMPOUNDS:
@@ -548,16 +559,145 @@ def _rival_cumulative_times(
     for rival_id, times in baseline.lap_times.items():
         if rival_id == driver_id:
             continue
-        cumulative = 0.0
-        for lap in range(1, final_lap + 1):
-            lap_time = times.get(lap)
-            if lap_time is None:
-                break  # their race ended here
-            cumulative += lap_time
-            per_lap[lap].append(cumulative)
+        for lap, cumulative in _cumulative(times).items():
+            if lap <= final_lap:
+                per_lap[lap].append(cumulative)
     for laps in per_lap.values():
         laps.sort()
     return per_lap
+
+
+def _cumulative(times: dict[int, float]) -> dict[int, float]:
+    """lap -> recorded race time after that lap, up to the first lap with no time
+    (where the car's race ended)."""
+    cumulative: dict[int, float] = {}
+    total = 0.0
+    lap = 1
+    while lap in times:
+        total += times[lap]
+        cumulative[lap] = total
+        lap += 1
+    return cumulative
+
+
+# ---------------------------------------------------------------------------
+# Step 4b - positions anchored to the real result
+# ---------------------------------------------------------------------------
+
+DISQUALIFIED = "Disqualified"
+
+
+def _anchored(
+    real_position: int, real_time: float, adjusted: float, rivals: list[tuple[int, float]]
+) -> int:
+    """Step 4b: the real position, moved by the rivals an adjusted time passes or drops behind.
+
+    `rivals` is (real position, real time) for every car the driver can swap with. A
+    pair whose real order disagrees with its real times (a penalty the times don't
+    carry) keeps its real order, since no strategy undoes that. So an adjusted time
+    equal to the real one always returns the real position, and a slower one never
+    returns a better position.
+    """
+    position = real_position
+    for rival_position, rival_time in rivals:
+        if rival_position < real_position and adjusted < rival_time <= real_time:
+            position -= 1
+        elif rival_position > real_position and real_time <= rival_time < adjusted:
+            position += 1
+    return position
+
+
+def _classification(
+    baseline: RaceBaseline, driver_id: str
+) -> tuple[int, float, list[tuple[int, float]]] | None:
+    """Step 4b: (official position, finish time, the rivals the finish can swap with).
+
+    Those rivals are the cars classified on the driver's lap count with a finish time;
+    a car a lap up stays ahead and one a lap down stays behind. A disqualification is
+    not undone by a strategy: a disqualified driver keeps their classified position, and
+    a disqualified rival can't be swapped with. None for a driver with no finish time
+    (a retirement), whose finish is anchored on the last lap they ran (`_anchors`).
+    """
+    position = baseline.finish_positions.get(driver_id)
+    if position is None:
+        return None
+    if baseline.statuses.get(driver_id) == DISQUALIFIED:
+        return position, 0.0, []
+    millis = baseline.finish_time_ms.get(driver_id)
+    if millis is None:
+        return None
+    laps = baseline.laps_completed.get(driver_id)
+    rivals = [
+        (baseline.finish_positions[rival_id], rival_millis / 1000.0)
+        for rival_id, rival_millis in baseline.finish_time_ms.items()
+        if rival_id != driver_id
+        and rival_millis is not None
+        and rival_id in baseline.finish_positions
+        and baseline.laps_completed.get(rival_id) == laps
+        and baseline.statuses.get(rival_id) != DISQUALIFIED
+    ]
+    return position, millis / 1000.0, rivals
+
+
+def _anchors(
+    baseline: RaceBaseline, driver_id: str, final_lap: int
+) -> dict[int, tuple[int, float, list[tuple[int, float]]]]:
+    """Step 4b: lap -> what a position on it is anchored to (real position, real time,
+    the rivals it can swap with).
+
+    The driver's recorded position and cumulative time on each lap they have both for,
+    against the rivals' recorded ones on that lap. A classified driver's last lap is the
+    official classification instead; a retirement's is the lap they retired on.
+    """
+    own = _cumulative(baseline.lap_times.get(driver_id, {}))
+    field = {
+        rival_id: _cumulative(times)
+        for rival_id, times in baseline.lap_times.items()
+        if rival_id != driver_id
+    }
+    anchors: dict[int, tuple[int, float, list[tuple[int, float]]]] = {}
+    for lap in range(1, final_lap + 1):
+        position = _actual_position(baseline, driver_id, lap)
+        if position and lap in own:
+            anchors[lap] = (
+                position,
+                own[lap],
+                [
+                    (baseline.lap_positions[rival_id][lap], cumulative[lap])
+                    for rival_id, cumulative in field.items()
+                    if lap in cumulative and lap in baseline.lap_positions.get(rival_id, {})
+                ],
+            )
+    classified = _classification(baseline, driver_id)
+    if classified is not None:
+        anchors[final_lap] = classified
+    return anchors
+
+
+def _finish_positions(
+    baseline: RaceBaseline,
+    driver_id: str,
+    runs: list[_Run],
+    paired: list[float],
+    final_lap: int,
+) -> list[int]:
+    """Step 4b: each run's finish position.
+
+    The driver's real time on their last lap plus what run i gained or lost on control
+    run i, read against the official classification (or, for a retirement, against the
+    field on the lap they retired on). Reading the run's own total against the field
+    carried the model's bias for this driver: a strategy slower than the replay could
+    still finish ahead of the real result.
+    """
+    anchor = _anchors(baseline, driver_id, final_lap).get(final_lap)
+    if anchor is None:
+        # Nothing recorded to anchor the last lap to: the raw read.
+        return [
+            run.positions[-1] if run.positions else _actual_position(baseline, driver_id, final_lap)
+            for run in runs
+        ]
+    position, real_time, rivals = anchor
+    return [_anchored(position, real_time, real_time + diff, rivals) for diff in paired]
 
 
 def _red_flag_field(
@@ -595,11 +735,17 @@ def _red_flag_field(
 # ---------------------------------------------------------------------------
 
 
-def _sample_pit_loss(baseline: RaceBaseline, rng: random.Random) -> float:
+def _pick(values: list[float], u: float) -> float:
+    """The element a uniform draw `u` in [0, 1) lands on."""
+    return values[int(u * len(values))]
+
+
+def _sample_pit_loss(baseline: RaceBaseline, u: float) -> float:
     """Total pit-lane loss for one stop (entry, stop, exit) - not wheel-gun time.
 
     Prefers the durations actually recorded for this race, which bakes in the circuit's
-    pit-lane length for free, and falls back to the flat 20-25s band.
+    pit-lane length for free, and falls back to the flat 20-25s band. `u` is the run's
+    uniform draw for the stop's lap.
     """
     clean = [
         d
@@ -607,8 +753,9 @@ def _sample_pit_loss(baseline: RaceBaseline, rng: random.Random) -> float:
         if 0 < d <= CLEAN_STOP_CEILING and lap not in baseline.free_stop_laps
     ]
     if len(clean) >= MIN_CLEAN_STOPS:
-        return rng.choice(clean)
-    return rng.uniform(*PIT_PENALTY_RANGE)
+        return _pick(clean, u)
+    low, high = PIT_PENALTY_RANGE
+    return low + (high - low) * u
 
 
 def _clean_lap(baseline: RaceBaseline, driver_id: str, lap: int) -> bool:
@@ -725,10 +872,38 @@ def _pace_noise(
     )
 
 
+@dataclass(frozen=True)
+class _Draws:
+    """Run i's random numbers, shared by the strategy and its control.
+
+    Drawn in a fixed order that doesn't depend on the strategy - slope, offset, then one
+    normal and one uniform for every lap, used or not - so run i of both sides sees the
+    same luck and only the strategy differs. Each side scales them by its own spread.
+    """
+
+    slope: float  # standard normal, for the resampled degradation
+    offset: float  # standard normal, for the per-run pace offset
+    lap: list[float]  # index i -> lap i+1: standard normal, per-lap pace scatter
+    stop: list[float]  # index i -> lap i+1: uniform [0, 1), what a stop there costs
+
+
+def _draw_runs(seed: int, num_simulations: int, final_lap: int) -> list[_Draws]:
+    rng = random.Random(seed)
+    runs = []
+    for _ in range(num_simulations):
+        slope, offset = rng.gauss(0.0, 1.0), rng.gauss(0.0, 1.0)
+        laps = [rng.gauss(0.0, 1.0) for _ in range(final_lap)]
+        stops = [rng.random() for _ in range(final_lap)]
+        runs.append(_Draws(slope, offset, laps, stops))
+    return runs
+
+
 @dataclass
 class _Run:
     total_time: float
-    positions: list[int]  # index i -> position on lap i+1, from `first_changed_lap` on
+    # index i -> position on lap first_changed_lap + i, read from the run's own cumulative
+    # time (Step 4). Carries the model's bias; what's returned is anchored (Step 4b).
+    positions: list[int]
     lap_times: list[float]  # index i -> lap i+1, every lap, pit penalty included
 
 
@@ -746,21 +921,23 @@ def _simulate_once(
     neutral_stop_costs: list[float],
     pace_noise: tuple[float, float],
     red_flag_field: dict[int, tuple[int, list[float]]],
-    rng: random.Random,
+    draws: _Draws,
 ) -> _Run:
     """One end-to-end run of steps 1-6."""
-    # Step 2 + 5: price each stop. One placed on a lap the race really ran neutralised
-    # costs what stopping under it cost the cars that did; stops on green laps pay the
-    # full pit-lane loss.
-    penalties = {lap: _sample_pit_loss(baseline, rng) for lap in strategy_laps}
+    # Step 2 + 5: price each stop from the run's uniform for its lap. One placed on a lap
+    # the race really ran neutralised costs what stopping under it cost the cars that
+    # did; stops on green laps pay the full pit-lane loss.
+    penalties = {}
     for lap in strategy_laps:
-        # A free stop draws nothing more, so free stops on either free lap stay identical.
+        u = draws.stop[lap - 1]
+        penalties[lap] = _sample_pit_loss(baseline, u)
         if lap not in neutral_pace or lap in baseline.free_stop_laps:
             continue
         if neutral_stop_costs:
-            penalties[lap] = rng.choice(neutral_stop_costs)
+            penalties[lap] = _pick(neutral_stop_costs, u)
         else:
-            discounted = penalties[lap] - rng.uniform(*SAFETY_CAR_DISCOUNT_RANGE)
+            low, high = SAFETY_CAR_DISCOUNT_RANGE
+            discounted = penalties[lap] - (low + (high - low) * u)
             penalties[lap] = max(MIN_EFFECTIVE_PIT_LOSS, discounted)
     # Step 5b: the tyre change made during a red-flag stoppage is free.
     for lap in strategy_laps:
@@ -769,7 +946,7 @@ def _simulate_once(
 
     # Step 6: this run's slow pace error, then fresh lap-to-lap scatter per lap below.
     offset_sd, lap_sd = pace_noise
-    run_offset = rng.gauss(0.0, offset_sd)
+    run_offset = offset_sd * draws.offset
 
     # A free change on the red-flag lap is the same change as one booked on the lap
     # before it (where Jolpica puts it), so it gives the same tyre age.
@@ -813,7 +990,7 @@ def _simulate_once(
             seconds = (
                 pace.lap_time(compound, ages[lap], lap, sampled_degradation)
                 + run_offset
-                + rng.gauss(0.0, lap_sd)
+                + lap_sd * draws.lap[lap - 1]
             )
         # A stop is a stop on any lap - before the first change too, or a hypothetical
         # stop there would be free.
@@ -860,15 +1037,13 @@ def _monte_carlo(
     strategy_laps: dict[int, str],
     pace: PaceModel,
     stderr: float,
-    num_simulations: int,
-    seed: int,
+    draws: list[_Draws],
     actual_pit_laps: set[int],
     final_lap: int,
     **shared,
 ) -> tuple[list[_Run], int]:
-    """Step 6 for one strategy: `num_simulations` runs, plus its first changed lap."""
+    """Step 6 for one strategy: one run per entry of `draws`, plus its first changed lap."""
     first_changed_lap = _first_changed_lap(strategy_laps, actual_pit_laps, final_lap)
-    rng = random.Random(seed)
     runs = [
         _simulate_once(
             strategy_laps=strategy_laps,
@@ -877,14 +1052,14 @@ def _monte_carlo(
             # around a wrong number. Held at the same floor the point estimate is, so
             # the runs in the low tail can't undo it.
             sampled_degradation=max(
-                pace.degradation.floor, rng.gauss(pace.degradation.per_lap, stderr)
+                pace.degradation.floor, pace.degradation.per_lap + stderr * run.slope
             ),
             first_changed_lap=first_changed_lap,
             final_lap=final_lap,
-            rng=rng,
+            draws=run,
             **shared,
         )
-        for _ in range(num_simulations)
+        for run in draws
     ]
     return runs, first_changed_lap
 
@@ -945,6 +1120,17 @@ def run_simulation(
     completed = baseline.laps_completed.get(driver_id, 0)
     final_lap = min(baseline.total_laps, completed) if completed else baseline.total_laps
     final_lap = min(final_lap, max(actual_lap_times))
+    for stop in request.strategy:
+        if stop.lap >= baseline.total_laps:
+            raise InvalidStrategyError(
+                f"Pit lap {stop.lap} is the final lap of the race; a stop there can't "
+                "change the result."
+            )
+        if stop.lap > final_lap:
+            raise InvalidStrategyError(
+                f"Pit lap {stop.lap} is after {driver_id}'s last lap ({final_lap}): their "
+                "race had ended by then."
+            )
 
     strategy_laps = {stop.lap: stop.compound_in for stop in request.strategy}
     actual_pit_laps = baseline.stop_laps(driver_id)
@@ -971,15 +1157,14 @@ def run_simulation(
     pace_noise = _pace_noise(baseline, driver_id, pace, final_lap, neutralized)
     red_flag_field = _red_flag_field(baseline, driver_id, rival_times, final_lap)
 
-    # One seed for both sides (common random numbers), so the control comparison
-    # measures the strategy, not two different draws of luck. Identical strategies
-    # give an identical distribution and a delta of exactly 0. Derived from the request,
-    # so repeating a request repeats its numbers.
+    # One set of draws for both sides (common random numbers), so run i of the strategy
+    # and run i of the control share all their luck and the comparison measures the
+    # strategy. Identical strategies give identical runs and a delta of exactly 0. Seeded
+    # from the request, so repeating a request repeats its numbers.
     seed = request_seed(request) if seed is None else seed
     shared = dict(
         pace=pace,
-        num_simulations=request.num_simulations,
-        seed=seed,
+        draws=_draw_runs(seed, request.num_simulations, final_lap),
         actual_pit_laps=actual_pit_laps,
         final_lap=final_lap,
         actual_lap_times=actual_lap_times,
@@ -999,36 +1184,36 @@ def run_simulation(
 
     times = [run.total_time for run in runs]
     control_times = [run.total_time for run in control_runs]
-    control_deciles = quantiles(control_times, n=10, method="inclusive")
-    # Run i against control run i: same seed, so the same draws up to the first change.
+    control_deciles = _p10_p90(control_times)
+    # Run i against control run i: the same draws, so only the strategy differs.
     paired = [mine - theirs for mine, theirs in zip(times, control_times)]
-    paired_deciles = quantiles(paired, n=10, method="inclusive")
-    distribution: dict[int, int] = {}
-    for run in runs:
-        finish = run.positions[-1] if run.positions else _actual_position(baseline, driver_id, final_lap)
-        distribution[finish] = distribution.get(finish, 0) + 1
+    paired_deciles = _p10_p90(paired)
+    distribution = Counter(_finish_positions(baseline, driver_id, runs, paired, final_lap))
+    median_index = _median_index(runs, paired)
 
     millis = baseline.finish_time_ms.get(driver_id)
     baseline_time = None if millis is None else millis / 1000.0
     mean_time = fmean(times)
-    deciles = quantiles(times, n=10, method="inclusive")
+    median_time = median(times)
+    deciles = _p10_p90(times)
 
     return SimulationResponse(
         season=baseline.season,
         round=baseline.round,
         driver_id=driver_id,
+        finish_status=baseline.finish_status(driver_id),
         baseline_time_seconds=baseline_time,
         simulated=SimulationSummary(
             mean_time_seconds=round(mean_time, 3),
-            median_time_seconds=round(median(times), 3),
+            median_time_seconds=round(median_time, 3),
             p10_time_seconds=round(deciles[0], 3),
             p90_time_seconds=round(deciles[-1], 3),
             neutralized_laps=sorted(neutral_pace),
             stops_under_neutralization=sum(lap in neutral_pace for lap in strategy_laps),
             delta_vs_actual_seconds=(
-                None if baseline_time is None else round(mean_time - baseline_time, 3)
+                None if baseline_time is None else round(median_time - baseline_time, 3)
             ),
-            delta_vs_control_seconds=round(median(times) - median(control_times), 3),
+            delta_vs_control_seconds=round(median_time - median(control_times), 3),
             control=ControlSummary(
                 median_time_seconds=round(median(control_times), 3),
                 p10_time_seconds=round(control_deciles[0], 3),
@@ -1039,12 +1224,18 @@ def run_simulation(
                 p10_seconds=round(paired_deciles[0], 3),
                 p90_seconds=round(paired_deciles[-1], 3),
                 faster_share=round(sum(d < 0 for d in paired) / len(paired), 4),
+                slower_share=round(sum(d > 0 for d in paired) / len(paired), 4),
             ),
             # Sorted so the JSON object reads front-to-back.
             finish_position_distribution=dict(sorted(distribution.items())),
         ),
         lap_by_lap=_lap_by_lap(
-            baseline, driver_id, _median_run(runs), first_changed_lap, final_lap
+            baseline,
+            driver_id,
+            runs[median_index],
+            control_runs[median_index],
+            first_changed_lap,
+            final_lap,
         ),
         pace_model=PaceModelInfo(
             tier=pace.degradation.tier,
@@ -1061,9 +1252,24 @@ def run_simulation(
     )
 
 
-def _median_run(runs: list[_Run]) -> _Run:
-    """The representative run for the chart - the one with the median total time."""
-    return sorted(runs, key=lambda run: run.total_time)[len(runs) // 2]
+def _p10_p90(values: list[float]) -> tuple[float, float]:
+    """10th and 90th percentile. `quantiles` needs two points; one run is its own band."""
+    if len(values) < 2:
+        return values[0], values[0]
+    deciles = quantiles(values, n=10, method="inclusive")
+    return deciles[0], deciles[-1]
+
+
+def _median_index(runs: list[_Run], paired: list[float]) -> int:
+    """The representative run for the chart: the one with the median paired difference.
+
+    Not the median total time: that run can beat its own control while most runs lose,
+    and then the chart ends ahead of the real result under a "slower" verdict. Ties go
+    by total time, so identical strategies (every difference 0) show the median-time
+    run. An index, so the chart can pair it with the control run sharing its draws.
+    """
+    order = sorted(range(len(runs)), key=lambda i: (paired[i], runs[i].total_time))
+    return order[len(runs) // 2]
 
 
 def _actual_position(baseline: RaceBaseline, driver_id: str, lap: int) -> int:
@@ -1075,23 +1281,41 @@ def _lap_by_lap(
     baseline: RaceBaseline,
     driver_id: str,
     run: _Run,
+    control: _Run,
     first_changed_lap: int,
     final_lap: int,
 ) -> list[LapComparison]:
-    """Track position and lap time per lap for both strategies (median run only).
+    """Track position and lap time per lap for both strategies (one representative run,
+    `_median_index`).
 
     Laps before the first change are identical by construction, so the hypothetical
     line reuses the recorded position there. Deriving them from cumulative time instead
     would show phantom position swaps on laps where nothing actually changed, because
     the cumulative-time reading and the official classification treat lapped cars
     differently.
+
+    From the first change on, a lap is anchored like the finish (Step 4b): the driver's
+    recorded position on it, moved by what the run had gained or lost on its matching
+    control run by then, against the field's recorded cumulative times. A classified
+    driver's last lap reads the official classification on both lines, so the chart
+    ends where the finish distribution and the results table do.
     """
+    anchors = _anchors(baseline, driver_id, final_lap)
+    gained = [
+        mine - theirs
+        for mine, theirs in zip(accumulate(run.lap_times), accumulate(control.lap_times))
+    ]
     comparisons: list[LapComparison] = []
     for lap in range(1, final_lap + 1):
-        actual = _actual_position(baseline, driver_id, lap)
+        anchor = anchors.get(lap)
+        actual = anchor[0] if anchor else _actual_position(baseline, driver_id, lap)
         if lap < first_changed_lap:
             hypothetical = actual
+        elif anchor:
+            _, real_time, rivals = anchor
+            hypothetical = _anchored(actual, real_time, real_time + gained[lap - 1], rivals)
         else:
+            # No recorded position or time to anchor to on this lap: the raw read.
             index = lap - first_changed_lap
             hypothetical = run.positions[index] if index < len(run.positions) else actual
         actual_time = baseline.lap_times.get(driver_id, {}).get(lap)

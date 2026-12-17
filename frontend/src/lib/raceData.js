@@ -121,6 +121,54 @@ export function likeliestFinish(distribution) {
 }
 
 /**
+ * The median finish position and the band 80% of runs finish inside (nearest-rank P10 and
+ * P90 of the run positions), plus the share of runs that finished on the median position
+ * itself. A two-cluster distribution's most common position can sit far from where the
+ * middle run finished; the median can't. Null with no runs.
+ */
+export function finishSpread(distribution) {
+  const rows = Object.entries(distribution ?? {})
+    .map(([position, count]) => [Number(position), count])
+    .sort((a, b) => a[0] - b[0])
+  const total = rows.reduce((sum, [, count]) => sum + count, 0)
+  if (!total) return null
+  const at = (q) => {
+    const rank = Math.max(1, Math.ceil(q * total))
+    let seen = 0
+    return rows.find(([, count]) => (seen += count) >= rank)[0]
+  }
+  const median = at(0.5)
+  const share = rows.find(([position]) => position === median)[1] / total
+  return { median, low: at(0.1), high: at(0.9), share }
+}
+
+/** `P3–P8`, or `P4` when the band is one position. */
+export function finishRangeLabel({ low, high }) {
+  return low === high ? `P${low}` : `P${low}–P${high}`
+}
+
+/**
+ * How a driver's (or a simulate result's) race ended: `classified` | `retired` |
+ * `disqualified` | `did_not_start`. An API without the field reads as classified.
+ */
+export function finishStatus(driverOrResult) {
+  return driverOrResult?.finish_status ?? 'classified'
+}
+
+/** `retired on lap 15` / `was disqualified after lap 57`, for sentences. */
+export function outPhrase(status, lap) {
+  return status === 'disqualified' ? `was disqualified after lap ${lap}` : `retired on lap ${lap}`
+}
+
+/**
+ * True when a race can't be simulated: the API marks it `simulatable: false` or
+ * `conditions: 'mixed'`. Missing fields read as dry and simulatable.
+ */
+export function raceIsWet(race) {
+  return race?.simulatable === false || race?.conditions === 'mixed'
+}
+
+/**
  * Whether a `POST /api/simulate` result beats the real race, judged the way scene 5's
  * headline reads it: on time (to the tenth it displays) when the driver has a race time,
  * otherwise on the likeliest finish against the real classified position. A driver with
@@ -166,7 +214,56 @@ export function formatStopCount(count) {
  * the simulation stops there too — nothing past it is modeled.
  */
 export function driverLastLap(driver, totalLaps) {
-  return Math.min(totalLaps, driver.actual_laps_completed || totalLaps)
+  // `??`, not `||`: a car that never completed a lap has a last lap of 0, not the whole race.
+  // A disqualified car can come back with 0 laps despite running them all (Bahrain 2025:
+  // Hülkenberg, 57 laps recorded), so its 0 means unknown.
+  const completed = isZeroLapDsq(driver) ? null : driver.actual_laps_completed
+  return Math.min(totalLaps, completed ?? totalLaps)
+}
+
+const isZeroLapDsq = (driver) => driver.actual_position_text === 'D' && !driver.actual_laps_completed
+
+/**
+ * Why this driver has nothing to simulate, or null when they do. Lap 1 is never a pace
+ * lap, so a car out on lap 0 or 1 leaves the tyre model nothing to fit (the API 400s);
+ * neither does a car with no recorded laps. `laps` is the driver's laps once loaded.
+ */
+export function noLapDataReason(driver, laps) {
+  const empty = Array.isArray(laps) && laps.length === 0
+  if (finishStatus(driver) === 'did_not_start') return 'Did not start'
+  // A DSQ's lap count isn't trustworthy (see driverLastLap): only its laps can say.
+  if (isZeroLapDsq(driver)) return empty ? 'No lap data recorded' : null
+  const completed = driver.actual_laps_completed
+  if (completed === 0) {
+    return /did not start|withdrew/i.test(driver.actual_status ?? '')
+      ? 'Did not start'
+      : 'Out before completing a lap'
+  }
+  if (completed === 1) return 'Out on lap 1, before any lap the tyre model can use'
+  if (empty) return 'No lap data recorded'
+  return null
+}
+
+/**
+ * Plain-language text for an API error response. The backend's details name drivers by
+ * id and races by round number, which reads like a log line, so the known ones are
+ * rewritten and the rest fall back to a sentence per status.
+ */
+export function apiErrorMessage(status, detail) {
+  const text = typeof detail === 'string' ? detail : ''
+  if (/no lap-by-lap data/i.test(text)) {
+    return "There's no lap data for this driver in this race, so there's nothing to simulate."
+  }
+  if (/no usable green-flag laps/i.test(text)) {
+    return "This driver has no racing laps the tyre model can use, so there's nothing to simulate."
+  }
+  if (/did not take part/i.test(text)) return "That driver didn't take part in this race."
+  if (status === 404) return "This race isn't available yet. Pick another one."
+  if (status === 400) {
+    return text ? `The simulator couldn't use that strategy: ${text}` : "The simulator couldn't use that strategy."
+  }
+  if (status >= 500) return `The server ran into a problem (${status}). Try again in a moment.`
+  return `The server couldn't handle that request (${status}).`
 }
 
 /**
@@ -460,6 +557,9 @@ function formatGap(seconds) {
  */
 export function towerGap(driver, winner, totalLaps) {
   if (driver.actual_position_text === 'D') return { text: 'DSQ', out: true }
+  if (driver.actual_laps_completed === 0 && /did not start/i.test(driver.actual_status ?? '')) {
+    return { text: 'DNS', out: true }
+  }
 
   const time = driver.actual_finish_time_seconds
   const lapsDown = totalLaps - driver.actual_laps_completed
@@ -478,8 +578,8 @@ export function towerGap(driver, winner, totalLaps) {
 // ---------------------------------------------------------------------------
 
 /**
- * Verdict cut-offs on `paired.faster_share` — the share of runs where the strategy
- * strictly beat the model's replay of the real stops, run for run. These are judgment
+ * Verdict cut-offs on `winShare` — the share of runs where the strategy beat the model's
+ * replay of the real stops, run for run, a tie counting half. These are judgment
  * calls about how lopsided a split has to be before it's worth a word, not statistical
  * thresholds. Each band includes its lower bound: exactly 0.80 is CLEARLY FASTER,
  * exactly 0.40 a TOSS-UP, exactly 0.20 LEANS SLOWER.
@@ -489,19 +589,49 @@ export const LEANS_FASTER_SHARE = 0.6
 export const TOSS_UP_SHARE = 0.4
 export const LEANS_SLOWER_SHARE = 0.2
 
+/** How close P10 and P90 must sit to the replay, either way, for a 0.0s median to be a near tie. */
+export const NEAR_TIE_SECONDS = 0.5
+
 /** True when every run matched the replay: the real stops, or a change that cost nothing. */
 function sameAsReplay(paired) {
-  return paired.median_seconds === 0 && paired.p10_seconds === 0 && paired.p90_seconds === 0
+  return paired.faster_share === 0 && paired.slower_share === 0
+}
+
+/**
+ * Share of runs won against the replay, a tie counting half: 0.5 when every run ties,
+ * `faster_share` when none do. Counting ties as losses gave a mostly tied result a SLOWER
+ * verdict (Hadjar, Mexico City 2026, first stop L7 → L8 under the safety car: 0.0s,
+ * faster in 14%). Rounded to the API's 4 dp so float noise can't cross a band edge.
+ */
+export function winShare(paired) {
+  const ties = 1 - paired.faster_share - paired.slower_share
+  return Math.round((paired.faster_share + ties / 2) * 1e4) / 1e4
+}
+
+/**
+ * True when the median shows as 0.0s and P10 and P90 both show within NEAR_TIE_SECONDS
+ * (rounded to the tenth, as formatDelta prints them): the gaps are too small to call
+ * either way, whatever the split of wins and losses.
+ */
+function nearTie(paired) {
+  const tenths = (seconds) => Math.abs(Math.round(seconds * 10))
+  return (
+    tenths(paired.median_seconds) === 0 &&
+    tenths(paired.p10_seconds) <= NEAR_TIE_SECONDS * 10 &&
+    tenths(paired.p90_seconds) <= NEAR_TIE_SECONDS * 10
+  )
 }
 
 /**
  * The verdict on a result, from `simulated.paired`. `tone` is `faster` | `leans-faster` |
- * `even` | `leans-slower` | `slower`; `same` marks the identical-to-replay case.
+ * `even` | `leans-slower` | `slower`; `same` marks the identical-to-replay case. A near
+ * tie is a TOSS-UP whatever its share.
  */
 export function simVerdict(result) {
   const paired = result.simulated.paired
   if (sameAsReplay(paired)) return { label: 'SAME AS THE REPLAY', tone: 'even', same: true }
-  const share = paired.faster_share
+  if (nearTie(paired)) return { label: 'TOSS-UP', tone: 'even', same: false }
+  const share = winShare(paired)
   if (share >= CLEARLY_FASTER_SHARE) return { label: 'CLEARLY FASTER', tone: 'faster', same: false }
   if (share >= LEANS_FASTER_SHARE) return { label: 'LEANS FASTER', tone: 'leans-faster', same: false }
   if (share >= TOSS_UP_SHARE) return { label: 'TOSS-UP', tone: 'even', same: false }
@@ -509,11 +639,16 @@ export function simVerdict(result) {
   return { label: 'CLEARLY SLOWER', tone: 'slower', same: false }
 }
 
-/** The line under the headline: how often it won, and the P10/P90 of the per-run gap. */
+/**
+ * The line under the headline: how often it won and lost (the rest tied), and the P10/P90
+ * of the per-run gap. A near tie says how close instead, which is why it's a TOSS-UP.
+ */
 export function verdictLine(result) {
   const paired = result.simulated.paired
   if (sameAsReplay(paired)) return 'Identical to the replay in every run'
-  return `Faster in ${percent(paired.faster_share)} of runs · P10 ${formatDelta(paired.p10_seconds)} · P90 ${formatDelta(paired.p90_seconds)}`
+  const spread = `P10 ${formatDelta(paired.p10_seconds)} · P90 ${formatDelta(paired.p90_seconds)}`
+  if (nearTie(paired)) return `Within ±${NEAR_TIE_SECONDS}s of the replay in 80% of runs · ${spread}`
+  return `Faster in ${percent(paired.faster_share)}, slower in ${percent(paired.slower_share)} of runs · ${spread}`
 }
 
 /** Seconds → `−3.4s` / `+1.2s` to the tenth, with a real minus sign; `0.0s` when it rounds away. */
@@ -525,24 +660,25 @@ export function formatDelta(seconds) {
 
 /**
  * Finish-position distribution as bar rows: the `limit` most common positions, in
- * position order, each with its share of all runs. `likeliest` marks the one
- * `likeliestFinish` picks, so the bars and the Finish tile always agree.
+ * position order, each with its share of all runs. `marked` is the position the headline
+ * names (the median finish, or the likeliest for a retiree); its row is always kept, so
+ * the bars and the Finish tile always agree.
  */
-export function finishRows(distribution, limit = 6) {
+export function finishRows(distribution, limit = 6, marked = likeliestFinish(distribution).position) {
   const rows = Object.entries(distribution ?? {}).map(([position, count]) => ({
     position: Number(position),
     count,
   }))
   const total = rows.reduce((sum, row) => sum + row.count, 0)
-  const { position: likeliest } = likeliestFinish(distribution)
-  return rows
-    .sort((a, b) => b.count - a.count || a.position - b.position)
-    .slice(0, limit)
+  const top = rows.sort((a, b) => b.count - a.count || a.position - b.position).slice(0, limit)
+  const markedRow = rows.find((row) => row.position === marked)
+  if (markedRow && !top.includes(markedRow)) top[top.length - 1] = markedRow
+  return top
     .sort((a, b) => a.position - b.position)
     .map((row) => ({
       ...row,
       share: total ? row.count / total : 0,
-      likeliest: row.position === likeliest,
+      marked: row.position === marked,
     }))
 }
 
@@ -636,8 +772,11 @@ export function raceControlLog(race, driver, neutralizedLaps = []) {
 
   for (const d of race.drivers) {
     if (RUNNING_AT_FLAG.test(d.actual_status) || d.actual_position_text === 'D') continue
+    const dns = towerGap(d, null, race.total_laps).text === 'DNS'
     const reason = d.actual_status && d.actual_status !== 'Retired' ? ` · ${d.actual_status.toUpperCase()}` : ''
-    rows.push({ lap: d.actual_laps_completed, order: 2, text: `${driverCode(d)} RETIRED${reason}`, tone: 'out' })
+    const text = dns ? `${driverCode(d)} DID NOT START` : `${driverCode(d)} RETIRED${reason}`
+    // Out before completing a lap still reads after LIGHTS OUT, on lap 1.
+    rows.push({ lap: Math.max(1, d.actual_laps_completed), order: 2, text, tone: 'out' })
   }
 
   if (driver) {
@@ -673,8 +812,9 @@ const percent = (share) => `${Math.round(share * 100)}%`
 /**
  * The Engineer's read: one sentence assembled only from numbers in the result — how often
  * the call beat the model's replay of the real strategy and by how much in the median,
- * the likeliest finish and how often, and the caveats the numbers themselves raise. It
- * reports shares of runs, never "will be faster".
+ * the median finish and its 80% band (a retiree's likeliest position at their last lap
+ * instead), and the caveats the numbers themselves raise. It reports shares of runs,
+ * never "will be faster".
  *
  * @param {object} result     A POST /api/simulate response.
  * @param {object} driver     The race-detail driver the result is for.
@@ -687,30 +827,39 @@ export function engineersRead(result, driver, stopCount) {
   const { position, share } = likeliestFinish(distribution)
   const call = stopCount === 0 ? 'Your no-stop call' : `Your ${stopCount}-stop call`
   const odds = `P${position} in ${percent(share)} of ${runs} runs`
+  const spread = finishSpread(distribution)
   const replay = `the model's replay of ${name}'s real strategy`
   const paired = result.simulated.paired
   const tenths = Math.round(paired.median_seconds * 10) / 10
   const margin =
     tenths < 0
-      ? `, by ${Math.abs(tenths).toFixed(1)}s in the median`
+      ? `${Math.abs(tenths).toFixed(1)}s quicker`
       : tenths > 0
-        ? ` and loses by ${tenths.toFixed(1)}s in the median`
-        : ' and is level in the median'
+        ? `${tenths.toFixed(1)}s slower`
+        : 'level'
   const pace = sameAsReplay(paired)
     ? `is identical to ${replay} in all ${runs} runs`
-    : `beats ${replay} in ${percent(paired.faster_share)} of runs${margin}`
+    : nearTie(paired)
+      ? `stays within ${NEAR_TIE_SECONDS}s of ${replay} in 80% of runs and is ${margin} in the median`
+      : `beats ${replay} in ${percent(paired.faster_share)} of runs, loses in ${percent(paired.slower_share)} and is ${margin} in the median`
 
   let sentence
   if (result.baseline_time_seconds == null) {
     const last = result.lap_by_lap.at(-1)
     const lap = last?.lap ?? driver.actual_laps_completed
     const real = last?.actual_position ? ` (P${last.actual_position} in reality)` : ''
-    sentence = `${name} retired on lap ${lap}. To that lap, ${call.toLowerCase()} ${pace}, with ${name} ${odds}${real}`
+    sentence = `${name} ${outPhrase(result.finish_status ?? finishStatus(driver), lap)}. To that lap, ${call.toLowerCase()} ${pace}, with ${name} ${odds}${real}`
   } else {
     const real = /^\d+$/.test(driver.actual_position_text)
       ? ` (${name} finished P${driver.actual_position_text})`
       : ''
-    sentence = `${call} ${pace}, and finishes ${odds}${real}`
+    // A band of one position says the same as its own share, which is the stronger figure.
+    const finish = !spread
+      ? odds
+      : spread.low === spread.high
+        ? `P${spread.median} in ${percent(spread.share)} of ${runs} runs`
+        : `P${spread.median} in the median, ${finishRangeLabel(spread)} in 80% of ${runs} runs`
+    sentence = `${call} ${pace}, and finishes ${finish}${real}`
   }
   if (result.pace_model.beyond_evidence) {
     sentence += '; its longest stint runs past anything driven in this race, so that part is extrapolated'

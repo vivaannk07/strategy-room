@@ -4,6 +4,7 @@ import {
   addStop,
   buildStints,
   driverLastLap,
+  finishStatus,
   formatStopCount,
   ownActualStops,
   stopDeltaLabel,
@@ -134,29 +135,49 @@ function TyrePicker({ label, compound, onChange }) {
   )
 }
 
-/** Desktop heading: name, team and the real result; DNF for a retirement, never a delta. */
-function DriverHeading({ race, driver, stopCount }) {
+/** The real result in words: DNF for a retirement, never a delta. `out` for a non-finisher. */
+function driverResult(race, driver) {
   const winner = race.drivers.find((d) => d.actual_finish_position === 1)
   const gap = towerGap(driver, winner, race.total_laps)
-  const result = gap.out
-    ? `${gap.text === 'DSQ' ? 'DSQ' : 'DNF'} · L${driver.actual_laps_completed}`
-    : `finished P${driver.actual_finish_position} · ${gap.text}`
+  const status = finishStatus(driver)
+  const dsq = status === 'disqualified' || gap.text === 'DSQ'
+  const out = gap.out || dsq
+  const text = !out
+    ? `finished P${driver.actual_finish_position} · ${gap.text}`
+    : status === 'did_not_start' || gap.text === 'DNS'
+      ? 'did not start'
+      : dsq && !driver.actual_laps_completed
+        ? 'Disqualified'
+        : `${dsq ? 'Disqualified' : 'DNF'} · L${driver.actual_laps_completed}`
+  return { text, out }
+}
+
+/** Desktop heading: name, team and the real result. */
+function DriverHeading({ race, driver, stopCount }) {
+  const { text: result, out } = driverResult(race, driver)
 
   return (
     <div className="flex flex-wrap items-baseline justify-between gap-2">
       <div className="flex flex-wrap items-baseline gap-x-3">
         <h2 className="text-[26px] font-bold">{driver.driver_name}</h2>
-        <span className={`text-[15px] ${gap.out ? 'text-accent-text' : 'text-muted'}`}>
+        <span className={`text-[15px] ${out ? 'text-accent-text' : 'text-muted'}`}>
           {driver.constructor_name} · {result}
         </span>
       </div>
-      <span className="label-mono">Strategy · {formatStopCount(stopCount)}</span>
+      {stopCount != null && (
+        <span className="label-mono">Strategy · {formatStopCount(stopCount)}</span>
+      )}
     </div>
   )
 }
 
-/** Phone heading: the driver as a card that takes you to the timing tower to change. */
-function DriverCard({ driver, onChangeDriver }) {
+/**
+ * Phone heading: the driver as a card that takes you to the timing tower to change. A
+ * non-finisher's result (DNF, Disqualified, did not start) sits under the name, as the
+ * desktop heading shows it.
+ */
+function DriverCard({ race, driver, onChangeDriver }) {
+  const result = driverResult(race, driver)
   return (
     <button
       type="button"
@@ -170,8 +191,13 @@ function DriverCard({ driver, onChangeDriver }) {
         className="h-5 w-1"
         style={{ background: teamColor(driver.constructor_id) }}
       />
-      <span className="text-[17px] font-bold">{driver.driver_name}</span>
-      <span className="ml-auto font-mono text-[11px] text-text-2">CHANGE ▾</span>
+      <span className="min-w-0">
+        <span className="block text-[17px] font-bold">{driver.driver_name}</span>
+        {result.out && (
+          <span className="block font-mono text-[11px] text-accent-text">{result.text}</span>
+        )}
+      </span>
+      <span className="ml-auto shrink-0 font-mono text-[11px] text-text-2">CHANGE ▾</span>
     </button>
   )
 }
@@ -182,7 +208,35 @@ function DriverCard({ driver, onChangeDriver }) {
  *
  * `compact` is the phone's version — a driver card instead of the heading, no lap ruler.
  */
-export default function StrategyEditor({ race, driver, stops, onChange, compact, onChangeDriver }) {
+export default function StrategyEditor({
+  race,
+  driver,
+  stops,
+  onChange,
+  compact,
+  noLapData,
+  onChangeDriver,
+}) {
+  // No laps to model means no strategy to lay out: a lap-0 car would otherwise get stints.
+  if (noLapData) {
+    return (
+      <div className="flex flex-col gap-4 md:gap-0">
+        {compact ? (
+          <DriverCard race={race} driver={driver} onChangeDriver={onChangeDriver} />
+        ) : (
+          <DriverHeading race={race} driver={driver} />
+        )}
+        <div className="border border-line bg-panel-2 px-3.5 py-3 md:mt-[18px]">
+          <p className="label-mono text-accent-text">{noLapData}</p>
+          <p className="mt-1.5 text-sm text-text-2">
+            The tyre model needs racing laps past lap 1, so there's no strategy to change for
+            this driver. Pick another driver from the classification.
+          </p>
+        </div>
+      </div>
+    )
+  }
+
   const lastLap = driverLastLap(driver, race.total_laps)
   const actualStints = buildStints(driver.actual_pit_stops, lastLap)
   const yourStints = buildStints(
@@ -202,7 +256,7 @@ export default function StrategyEditor({ race, driver, stops, onChange, compact,
   return (
     <div className="flex flex-col gap-4 md:gap-0">
       {compact ? (
-        <DriverCard driver={driver} onChangeDriver={onChangeDriver} />
+        <DriverCard race={race} driver={driver} onChangeDriver={onChangeDriver} />
       ) : (
         <DriverHeading race={race} driver={driver} stopCount={stops.length} />
       )}

@@ -17,7 +17,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from app import repository
 from app.config import allow_live_ingest
-from app.db import connect
+from app.db import run
 from app.jolpica import JolpicaError, RaceNotFoundError
 from app.schemas import DriverLap, RaceDetail, RaceSummary
 
@@ -46,23 +46,11 @@ async def ensure_cached(season: int, round_: int) -> None:
 
 
 def _is_cached(season: int, round_: int) -> bool:
-    with connect() as conn:
-        return repository.race_is_cached(conn, season, round_)
-
-
-def _read_summaries(season: int | None, limit: int) -> list[RaceSummary]:
-    with connect() as conn:
-        return repository.list_race_summaries(conn, season, limit)
-
-
-def _read_detail(season: int, round_: int) -> RaceDetail | None:
-    with connect() as conn:
-        return repository.load_race_detail(conn, season, round_)
+    return run(repository.race_is_cached, season, round_)
 
 
 def _read_driver_laps(season: int, round_: int, driver_id: str) -> list[DriverLap] | None:
-    with connect() as conn:
-        return repository.load_driver_laps(conn, season, round_, driver_id)
+    return run(repository.load_driver_laps, season, round_, driver_id)
 
 
 @router.get("", response_model=list[RaceSummary])
@@ -71,7 +59,7 @@ async def list_races(
     limit: int = Query(default=50, ge=1, description="Max results"),
 ) -> list[RaceSummary]:
     """List past races available to select from, most recent seasons first."""
-    return await run_in_threadpool(_read_summaries, season, limit)
+    return await run_in_threadpool(repository.race_summaries, season, limit)
 
 
 @router.get(
@@ -84,13 +72,13 @@ async def get_race(season: int, round: int) -> RaceDetail:
     # Read first and treat a miss as the signal to ingest, rather than asking whether
     # the race is cached and then reading it. The hit path is the common one and this
     # keeps it to a single set of queries.
-    detail = await run_in_threadpool(_read_detail, season, round)
+    detail = await run_in_threadpool(repository.race_detail, season, round)
     if detail is not None:
         return detail
 
     await ensure_cached(season, round)
 
-    detail = await run_in_threadpool(_read_detail, season, round)
+    detail = await run_in_threadpool(repository.race_detail, season, round)
     if detail is None:
         # ensure_cached returned clean, so the race exists upstream but left no rows.
         raise HTTPException(

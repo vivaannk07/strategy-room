@@ -1,0 +1,32 @@
+Races cached: 30, simulated: 28, refused: 2
+Drivers simulated: 561, not simulatable: 10. Simulations: 5447 x 500 runs (plus as many controls, and again on b408751 for d)
+
+check                                                   checked  violations
+a1 real stops: real position in 100% of runs              559 d  0
+a2 real stops: last chart lap = real finish               559 d  0
+a3 real stops: chart = real line on every lap             559 d  0
+b  run diff >= 0 never ahead of real (sims with any)     5447 s  0
+b  chart lap behind control never ahead of real          5447 s  0
+c  faster_share 0 -> no run ahead of real                2506 s  0
+
+d  verdict slower (3205 sims, 553 drivers), modal finish ahead of real:
+   before (b408751): 545 sims, 156 drivers
+   after  (working tree): 2 sims, 1 drivers
+   same, last chart lap ahead of real:
+   before: 579 sims, 156 drivers; after: 0 sims, 0 drivers
+
+REFUSED 2023 R13: 409: wet or mixed conditions
+
+REFUSED 2024 R12: 409: wet or mixed conditions
+SKIPPED 2023 R12 piastri: no lap data (did not start)
+SKIPPED 2024 R2 gasly: real stops, medium: 400 No usable green-flag laps for gasly in 2024 round 2, so there is no pace to model from.
+SKIPPED 2024 R20 albon: no lap data (did not start)
+SKIPPED 2024 R20 tsunoda: no lap data (did not start)
+SKIPPED 2024 R24 perez: no lap data (did not start)
+SKIPPED 2025 R6 doohan: no lap data (did not start)
+SKIPPED 2025 R16 hulkenberg: no lap data (did not start)
+SKIPPED 2025 R22 stroll: no lap data (did not start)
+SKIPPED 2026 R13 leclerc: real stops, medium: 400 No usable green-flag laps for leclerc in 2026 round 13, so there is no pace to model from.
+SKIPPED 2026 R21 albon: no lap data (did not start)
+EXCEPTION d: 2024 R6 alonso [drop stop L22] real P9 (finished): modal P8, faster_share 0.34, distribution {7: 12, 8: 136, 9: 54, 10: 11, 11: 52, 12: 60, 13: 1, 14: 10, 15: 22, 16: 30, 17: 102, 18: 8, 19: 2}
+EXCEPTION d: 2024 R6 alonso [no stops] real P9 (finished): modal P8, faster_share 0.34, distribution {7: 12, 8: 136, 9: 54, 10: 11, 11: 52, 12: 60, 13: 1, 14: 10, 15: 22, 16: 30, 17: 102, 18: 8, 19: 2}

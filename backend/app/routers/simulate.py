@@ -9,29 +9,29 @@ from fastapi import APIRouter, HTTPException
 from fastapi.concurrency import run_in_threadpool
 
 from app import repository, simulation
-from app.db import connect
 from app.pace_model import MODEL_VERSION
 from app.routers.races import ensure_cached
 from app.schemas import SimulationRequest, SimulationResponse, UnsupportedConditionsResponse
 
 router = APIRouter(prefix="/api", tags=["simulate"])
 
-def _load_baseline(season: int, round_: int) -> repository.RaceBaseline | None:
-    with connect() as conn:
-        return repository.load_race_baseline(conn, season, round_)
-
-
 def _load_baseline_with_fit(season: int, round_: int) -> repository.RaceBaseline | None:
     """Load the baseline, fitting the race's pace model first if it is missing or stale.
 
     The fit is a few hundred milliseconds and is cached in Postgres, so this only bites
-    on the first simulate after an ingest or a `MODEL_VERSION` bump.
+    on the first simulate after an ingest or a `MODEL_VERSION` bump. The baseline itself
+    comes from the in-process cache (`repository.race_baseline`), cleared by the refit.
     """
-    with connect() as conn:
-        model = repository.load_pace_model(conn, season, round_)
+    baseline = repository.race_baseline(season, round_)
+    if baseline is None:
+        return None
+    model = baseline.pace_model
     if model is None or model.model_version < MODEL_VERSION:
         repository.ensure_pace_model(season, round_)
-    return _load_baseline(season, round_)
+        # The cached copy is stale whether this process refitted or another one did.
+        repository.clear_cache()
+        baseline = repository.race_baseline(season, round_)
+    return baseline
 
 
 def _run(request: SimulationRequest, baseline: repository.RaceBaseline) -> SimulationResponse:
@@ -68,7 +68,7 @@ def _run(request: SimulationRequest, baseline: repository.RaceBaseline) -> Simul
     "/simulate",
     response_model=SimulationResponse,
     responses={
-        400: {"description": "Invalid strategy (pit lap outside race length, unknown compound)"},
+        400: {"description": "Invalid strategy, or a driver with no usable laps (see api-contract.md)"},
         404: {"description": "Race or driver not found"},
         409: {
             "description": "Race ran in wet/mixed conditions and cannot be simulated",

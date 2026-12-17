@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import RequestError from '../landing/RequestError'
 import { isRetryable } from '../../lib/api'
+import { raceIsWet } from '../../lib/raceData'
 
 /**
  * The race list in a native modal `<dialog>` — focus trapping, Escape and the backdrop
@@ -76,6 +77,11 @@ export default function RacePicker({ open, onClose, races, selectedRace, onSelec
                       {race.season} · R{String(race.round).padStart(2, '0')}
                     </span>
                     <span className="min-w-0 flex-1 truncate font-semibold">{race.race_name}</span>
+                    {raceIsWet(race) && (
+                      <span className="shrink-0 border border-accent/50 px-1.5 py-0.5 font-mono text-[10px] text-accent-text">
+                        WET<span className="sr-only">, can't simulate</span>
+                      </span>
+                    )}
                     <span className="shrink-0 font-mono text-xs text-muted tabular-nums">
                       {race.date}
                     </span>

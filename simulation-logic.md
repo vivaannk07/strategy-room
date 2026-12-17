@@ -168,15 +168,19 @@ stupid is the point of the app. The response carries `pace_model.beyond_evidence
 frontend can caveat the chart, and the widening distribution does the rest.
 
 ## Step 2 — Pit stop penalty
-Every pit stop costs a fixed time penalty of **20–25 seconds** — randomize within this range per simulation run (don't hardcode one value; this is one source of run-to-run variance). Applied as a one-time addition on the lap the stop happens.
+Every pit stop costs a pit-lane loss, sampled per run (one source of run-to-run variance)
+and added once on the lap the stop happens. The sample is this race's own recorded stop
+durations first: the clean ones (above 0, at most `CLEAN_STOP_CEILING` = 40s, not a
+red-flag tyre change), when there are at least `MIN_CLEAN_STOPS` = 5 of them, which every
+cached race has. Only a race with fewer falls back to a flat **20–25 seconds**. Which
+duration a run gets is picked by that run's uniform draw for the lap (Step 6, pairing).
 
 This penalty models **total pit-lane loss** (entry, stop, exit), which is the same quantity
 Jolpica's `PitStops[].duration` measures — Monza 2024 values run ~22–25s for a clean stop
 (`gasly` 24.335), with outliers for problem stops (`hulkenberg` 38.875). It is **not** the
 2–3s stationary/wheel-gun time. Don't mix the two scales.
 
-Optional refinement: instead of a flat 20–25s, sample from the actual `duration_seconds`
-values recorded for that race, which bakes in circuit-specific pit-lane length for free.
+Sampling the recorded durations bakes in the circuit's pit-lane length for free.
 
 ## Step 3 — Recompute only what changes
 Don't resimulate the whole race from scratch. Laps before the first strategy change are identical to baseline. From the first changed lap onward, recompute lap times using Step 1 + Step 2 for the hypothetical driver only.
@@ -198,6 +202,46 @@ This is what makes it a strategy simulator rather than a lap-time calculator:
   `laps` rows simply end. Use `race_results.laps_completed` / `status` to know a rival is
   gone rather than treating a missing lap as an infinitely slow one, or positions will
   drift upward for free late in the race.
+
+## Step 4b — Positions anchored to the real result
+Step 4's raw read (the run's own cumulative time against the field's real times) carries
+the model's bias for this driver, which the paired verdict (Step 6) cancels and the
+position doesn't. Hungary 2026, Hamilton (real P5), stop 2 on hard: paired +7.8s,
+`faster_share` 0.004 (clearly slower), but P1 in 42% of runs. The control runs sit 27s
+under his real time, the strategy's median 19.8s under, Norris won 24.5s ahead of him: so
+208 of 500 runs came in under Norris's real time and "won". Every returned position is now
+read from the real result instead, moved by what the run gained or lost on its control:
+
+- **Finish.** Run *i*'s adjusted time = the driver's real finish time + (run *i* total −
+  control run *i* total). Position = official classified position − rivals classified
+  ahead whose real time is slower than the adjusted time + rivals classified behind whose
+  real time is faster. Only rivals with a finish time on the driver's lap count are
+  compared; a car a lap up stays ahead, one a lap down stays behind.
+- **Pairs whose order disagrees with their times keep it.** A rival classified ahead with
+  a slower real time (or behind with a faster one) is there for a reason no strategy
+  changes, so the pair isn't swapped. In the cache today that is only the disqualified
+  cars.
+- **Disqualified.** A disqualified driver keeps their classified position in every run;
+  a disqualified rival is never swapped with. Austin 2023's two disqualified cars carry
+  finish times faster than most of the field, so without this the formula would move
+  them, and their rivals, even with nothing changed.
+- **Chart** (`lap_by_lap`). From the first changed lap on, the same rule per lap: the
+  recorded position on that lap, moved by what the chart's run had gained on its matching
+  control run by then, against the rivals' recorded cumulative times and positions on
+  that lap. A classified driver's last lap reads the finish rule above, on **both**
+  lines, so the chart ends on the official result (a penalised driver's grey line drops
+  to the classified position on that lap, where it used to stay on the road position).
+- **Retired** (no finish time): the finish is the chart's rule on the last lap they ran,
+  so a retirement is placed against the cars still running on that lap.
+- **The chart's run** is the one with the median paired difference, not the median total
+  time. The median-time run can beat its own control while most runs lose, and then the
+  chart ends ahead of the real result under a "slower" verdict (77 of 2,937 slower
+  simulations did in the check, before this change). Ties go by total time, so the real stops on
+  medium, where every difference is 0, still chart the median-time run.
+
+So a zero difference returns the real position exactly, on every lap and at the finish,
+and a run at or behind its control never finishes ahead of the real result.
+`scripts/check_positions.py` checks this for every cached race and driver.
 
 ## Step 5 — Safety car: replay the real ones
 The question the app answers is "what if this driver had pitted differently *in this
@@ -242,7 +286,7 @@ hand in `CONFIRMED_NEUTRALIZED_LAPS` (`pace_model.py`). It is merged into the de
 inside `compute_pace_model`, so the tyre fit drops those laps too. This is a per-race fix,
 not a rule change: the detection thresholds and `MODEL_VERSION` stay as they are. The only
 entry so far is **2026 Mexico City (round 19), laps 59–63** (59–62 run 1.28–1.44× green
-pace, 63 is the restart). That race's backtest (mean |Δ| 122.0s → 9.1s, P10–P90 coverage
+pace, 63 is the restart). That race's backtest (mean |Δ| 122.0s → 9.3s, P10–P90 coverage
 0% → 47%) was fixed by hand, so it doesn't count as a blind accuracy test.
 
 ## Step 5b — Red flags
@@ -283,9 +327,9 @@ modeled at green pace (2026 Italy came out −1897s, 2026 Mexico City −2449s).
 
 What this means for a strategy, by where the stop goes (Norris, Italy 2026, paired median
 vs the replay of his real stop on lap 3): lap 2, +8s (P6 to P16 going in, and the order
-holds); laps 3 and 4, 0 (free); laps 5–7, +15 to +16s (an under-SC stop into a field 14s
-long, P21 at the handover); laps 8–9, +20 to +22s (a full green stop). Colapinto's are
-within a second of these.
+holds); laps 3 and 4, 0 (free); laps 5–7, +15 to +17s (an under-SC stop into a field 14s
+long, P21 at the handover); laps 8–9, +21 to +22s (a full green stop). Colapinto's are
+within 1.5s of these.
 
 Known limits:
 
@@ -307,9 +351,11 @@ Known limits:
   race has one.
 
 ## Step 6 — Monte Carlo
-Run Steps 1–5 end to end **~500 times** per request, re-rolling the pit-loss and degradation samples each time. Collect:
+Run Steps 1–5 end to end **~500 times** per request (1–1000, default 500), each run with
+fresh draws for pit loss, degradation and pace noise. Collect:
 - Mean and median total race time, and the 10th/90th percentile band
-- Distribution of finishing positions (count of runs per finishing position)
+- Distribution of finishing positions (count of runs per finishing position, anchored to
+  the classification per Step 4b)
 - Delta vs. the actual real-race result — baseline is `race_results.finish_time_ms / 1000`
 - A **paired control** and the delta against it (below)
 
@@ -365,33 +411,59 @@ The delta against the recorded time mixes two things: what the strategy change d
 how far this model sits from reality for this driver in this race. The backtest showed the
 second is several seconds even on a clean race, and around 14s in Australia 2024, as large
 as many strategy effects. Two model runs share that bias, so it cancels in the
-difference. `delta_vs_actual_seconds` stays as it was; `delta_vs_control_seconds` is the
+difference. `delta_vs_actual_seconds` (median run time minus the recorded time, the same
+statistic as the headline time) still carries that bias; `delta_vs_control_seconds` is the
 one that answers "was this strategy better?".
 
-One seed for both sides is common random numbers. Identical strategies produce identical
-runs and a delta of exactly 0. Pairing past that is only partial: a different strategy
-consumes the random stream differently from its first changed stop onward, so the runs
-drift apart after that. The median difference is stable (Monte Carlo error well under a
-second at 500 runs). The per-run paired spread is still wide, and is now surfaced as
-`paired`: run *i* minus control run *i*, its median and P10–P90, and `faster_share`, the
-fraction of runs where the strategy was strictly faster (a tie doesn't count, so identical
-strategies give 0, not 0.5). Australia 2024, Sainz, 500 runs:
+**The runs are truly paired** (common random numbers). Before any run, each run *i* gets
+its draws in a fixed order that doesn't depend on the strategy: a standard normal for the
+degradation slope, one for the per-run pace offset, one standard normal per lap (every lap,
+used or not) for the lap-to-lap scatter, and one uniform per lap for what a stop on that
+lap costs (which recorded pit-lane loss, which under-SC stop cost, or where in the 20–25s
+and 15–18s fallback bands). Run *i* of the strategy and run *i* of the control read the
+same numbers, each scaled by its own spread (`stderr`, σ_run, σ_lap). Identical strategies
+therefore give identical runs and a delta of exactly 0, and a different strategy sees the
+same luck: the correlation of the sampled slope between strategy run *i* and control run
+*i* is 1.0 (it was −0.05 when both sides read one shared random stream, which a different
+strategy consumed differently, so the pairing fell apart after the first run).
+
+That pairing is what the `paired` block reports: run *i* minus control run *i*, its median
+and P10–P90, `faster_share`, the fraction of runs where the strategy was strictly
+faster, and `slower_share`, the fraction where it was strictly slower (a tie counts in
+neither, so identical strategies give 0 for both, not 0.5). With shared luck the spread is
+the strategy's own uncertainty, not two independent draws of noise.
+
+**The verdict** (frontend, `simVerdict` in `raceData.js`) reads the `paired` block in
+this order:
+1. **SAME AS THE REPLAY** when no run was faster and none slower (`faster_share` and
+   `slower_share` both 0): every run tied the replay.
+2. **TOSS-UP** when the median shows as 0.0s and P10 and P90 both sit within ±0.5s (to
+   the tenth, as displayed), whatever the shares: the gaps are too small to call.
+3. Otherwise by **win share** = `faster_share` + half the ties, ties being
+   `1 − faster_share − slower_share`: ≥ 0.80 CLEARLY FASTER, ≥ 0.60 LEANS FASTER, ≥ 0.40
+   TOSS-UP, ≥ 0.20 LEANS SLOWER, below that CLEARLY SLOWER. Counting ties as half keeps a
+   mostly tied result from reading as slower: Verstappen, Mexico City 2026, stops 27/45 →
+   25/45, is 12.6% faster, 8% slower and 79.4% tied, win share 0.523 (TOSS-UP), where
+   `faster_share` alone (0.126) read CLEARLY SLOWER.
+
+Bahrain 2024, Leclerc, one stop on lap 25 on hards, 500 runs: paired median −8.7s, P10/P90
+−30.5/+14.5, faster 70% with the shared stream; −7.8s, −13.6/−3.4, faster 95% paired.
+
+Australia 2024, Sainz, 500 runs:
 
 | Strategy | `delta_vs_control` | paired median | paired P10 / P90 | `faster_share` |
 |---|---|---|---|---|
 | Real stops 16/41, both medium | 0.0 | 0.0 | 0.0 / 0.0 | 0.0 (identical runs) |
-| Stop 1 moved to the lap-17 VSC | −4.4 | −4.2 | −19.8 / +8.9 | 0.68 |
-| One stop, lap 3 on hards | +41.4 | +41.3 | +22.2 / +68.2 | 0.006 |
-
-Separate random streams per variance source would tighten the spread of the middle row.
+| Stop 1 moved to the lap-17 VSC | −5.0 | −5.4 | −8.9 / +0.1 | 0.864 |
+| One stop, lap 3 on hards | +44.2 | +43.3 | +31.2 / +65.7 | 0.002 |
 
 **The seed is derived from the request** — SHA-256 over `season`, `round`, `driver_id`,
 the strategy sorted by lap, and `num_simulations` (not Python's `hash()`, which is salted
 per process). The same request always returns the same numbers, so re-running a strategy
-never shows a different answer for no reason. The control shares that seed.
+never shows a different answer for no reason. The control uses the same draws.
 
-Return the aggregate stats, one representative lap-by-lap series (median run: track position
-and lap time per lap, pit cost included) for the Compare view chart — don't chart all 500 runs — and the `pace_model` block (tier,
+Return the aggregate stats, one representative lap-by-lap series (the run with the median
+paired difference, Step 4b: track position and lap time per lap, pit cost included) for the Compare view chart — don't chart all 500 runs — and the `pace_model` block (tier,
 derived degradation, `beyond_evidence`) so the frontend can caveat the result honestly.
 
 If the selected driver retired, `finish_time_ms` is `null` and there is no time delta to

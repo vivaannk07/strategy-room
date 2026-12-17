@@ -14,9 +14,10 @@ keeps the CLI scripts and tests cheap.
 
 from __future__ import annotations
 
+import logging
 from contextlib import contextmanager
 from functools import lru_cache
-from typing import Iterator
+from typing import Callable, Iterator, TypeVar
 
 import psycopg
 from psycopg_pool import ConnectionPool
@@ -34,6 +35,13 @@ POOL_MAX_SIZE = 8
 # per-checkout liveness ping, which would be free on a local database but costs a full
 # round trip (~0.4s here) on every single request against a remote one.
 POOL_MAX_IDLE_SECONDS = 120.0
+# Neon suspends an idle compute after 5 minutes, which kills every open connection.
+# A connection is retired when it goes back to the pool past this age, so none outlives
+# a suspend by much; one that was already dead is caught by `run`'s retry.
+POOL_MAX_LIFETIME_SECONDS = 240.0
+
+logger = logging.getLogger(__name__)
+T = TypeVar("T")
 
 
 @lru_cache
@@ -44,6 +52,7 @@ def pool() -> ConnectionPool:
         min_size=POOL_MIN_SIZE,
         max_size=POOL_MAX_SIZE,
         max_idle=POOL_MAX_IDLE_SECONDS,
+        max_lifetime=POOL_MAX_LIFETIME_SECONDS,
         # Don't block startup on the first connection; the first caller waits instead.
         open=True,
     )
@@ -61,6 +70,28 @@ def connect() -> Iterator[psycopg.Connection]:
     """Check out a pooled connection, committing on clean exit and rolling back on error."""
     with pool().connection() as conn:
         yield conn
+
+
+def run(fn: Callable[..., T], *args) -> T:
+    """`fn(conn, *args)` on a pooled connection, retried once if the connection was dead.
+
+    A pooled connection the server closed while it sat idle (a Neon suspend, a dropped
+    TCP session) only fails when it is next used, with psycopg.OperationalError. Pool
+    errors (PoolTimeout, PoolClosed) subclass it. On one, the pool's idle connections are
+    checked and the broken ones replaced, and `fn` runs again on a fresh connection.
+    That costs a round trip per idle connection, but only after a failure: there is no
+    ping on the normal path. Only for reads and idempotent writes.
+    """
+    try:
+        with connect() as conn:
+            return fn(conn, *args)
+    except psycopg.errors.QueryCanceled:
+        raise  # a statement timeout, not a dead connection: running it again won't help
+    except psycopg.OperationalError as exc:
+        logger.warning("database call failed, retrying on a fresh connection: %s", exc)
+        pool().check()
+    with connect() as conn:
+        return fn(conn, *args)
 
 
 def missing_tables(conn: psycopg.Connection) -> list[str]:

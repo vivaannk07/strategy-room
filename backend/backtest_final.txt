@@ -1,0 +1,47 @@
+Backtest - final (true pairing), MODEL_VERSION 6. Python 3.13.3, run 2026-12-14.
+Protocol: see backend/scripts/backtest.py (same as backtest_v6*.txt). D = simulated median - real finish time; coverage = real time inside simulated P10-P90.
+
+race                                    n mean|D| s  mean D s in P10-P90  med|D| s
+2026 R21 Las Vegas Grand Prix          19      13.7      -0.8        47%      10.3
+2026 R19 Mexico City Grand Prix        17       9.3      -6.4        47%       6.7  red flag L46; hand-corrected SC laps 59-63
+2026 R13 Italian Grand Prix            19       7.9      -2.4        89%       4.9  red flag L4
+2026 R11 Hungarian Grand Prix          19      27.0     -27.0        32%      25.5
+2026 R3  Japanese Grand Prix           20       7.5       2.1        80%       6.0
+2025 R22 Las Vegas Grand Prix          15       6.3      -4.6        80%       4.1
+2025 R16 Italian Grand Prix            18       5.6      -4.8        67%       5.6
+2025 R14 Hungarian Grand Prix          19       8.4      -8.3        95%       6.1
+2025 R6  Miami Grand Prix              16       8.2      -7.0        62%       5.4
+2025 R4  Bahrain Grand Prix            18       6.6       2.4        94%       6.2
+2024 R24 Abu Dhabi Grand Prix          17       7.2      -1.5        94%       5.9
+2024 R20 Mexico City Grand Prix        17       8.4      -2.7        82%       6.8
+2024 R18 Singapore Grand Prix          19      13.0     -10.7        95%       7.1
+2024 R17 Azerbaijan Grand Prix         19       9.1      -7.8        84%       6.6
+2024 R16 Italian Grand Prix            19       7.8      -1.0        89%       5.5
+2024 R13 Hungarian Grand Prix          19       8.7      -8.2       100%       9.9
+2024 R11 Austrian Grand Prix           20      10.8      -6.0        90%       7.4
+2024 R10 Spanish Grand Prix            20       6.1      -4.0       100%       4.5
+2024 R6  Miami Grand Prix              19      10.0      -6.7        63%       7.8
+2024 R5  Chinese Grand Prix            17      16.2      -2.9        76%      11.4
+2024 R3  Australian Grand Prix         17      14.7     -13.8        71%       9.5
+2024 R2  Saudi Arabian Grand Prix      18       7.2      -4.4        89%       4.1
+2024 R1  Bahrain Grand Prix            20      11.9      -7.0        90%       4.4
+2023 R18 United States Grand Prix      17       5.8       2.7       100%       4.5
+2023 R16 Japanese Grand Prix           15       5.2      -4.2        93%       2.4
+2023 R12 Belgian Grand Prix            18       6.1       3.7        94%       5.0
+2023 R10 British Grand Prix            18      13.8     -11.0        72%       7.4
+2023 R8  Canadian Grand Prix           18      10.0      -5.3        83%       3.4
+
+ALL DRY RACES                         507       9.8      -5.3        81%       6.2  28 races
+dry, excl. red-flag races             471       9.9      -5.4        82%       6.3  26 races
+dry, excl. hand-corrected Mexico 2026  490       9.8      -5.3        82%       6.2  27 races
+REFUSED 2024 R12 British Grand Prix: 409 wet/mixed
+REFUSED 2023 R13 Dutch Grand Prix: 409 wet/mixed
+
+Comparison with earlier runs (shared random stream, before true pairing)
+  old 18 races (backtest_v6.txt):            n 327, mean|D| 9.5, mean D -5.1, coverage 87%
+  same 18 races now (from the rows above):   n 327, mean|D| 9.6, mean D -5.1, coverage 87%
+  all 28 dry (backtest_v6_extended.txt):     n 507, mean|D| 162.4, mean D -158.2, coverage 77%  (red flags modeled at green pace then)
+  all 28 dry now:                            see ALL DRY RACES above
+Pairing changes which random numbers each run gets, not the model, so per-race rows move by
+a few tenths. The red-flag races moved because red flags are now simulated (Step 5b).
+The "same 18 races now" row is rebuilt from the per-race rows (n-weighted means).

@@ -72,10 +72,21 @@ List past races available to select from (cached from Jolpica, most recent seaso
     "race_name": "Italian Grand Prix",
     "circuit_id": "monza",
     "circuit_name": "Autodromo Nazionale di Monza",
-    "date": "2024-09-01"
+    "date": "2024-09-01",
+    "conditions": "dry",
+    "simulatable": true
   }
 ]
 ```
+
+- `conditions` — `"dry"` or `"mixed"` from the race's fitted pace model, `null` if it has
+  never been fitted (it is fitted on ingest, so every cached race has one today).
+- `simulatable` — `false` only when `conditions` is `"mixed"`: such a race answers
+  `POST /api/simulate` with a 409 (below). An unfitted race (`null`) is `true`, since
+  the first simulate fits it (and could then still find it mixed).
+- Race list, race detail and the simulation's race data are cached in the API process for
+  up to 15 minutes. An ingest or refit made by the API process clears it; one made by a
+  script (another process) shows after the 15 minutes or an API restart.
 
 ---
 
@@ -98,6 +109,8 @@ Used to populate the Strategy Builder and as the baseline for comparison.
   "circuit_id": "monza",
   "circuit_name": "Autodromo Nazionale di Monza",
   "date": "2024-09-01",
+  "conditions": "dry",
+  "simulatable": true,
   "total_laps": 53,
   "drivers": [
     {
@@ -113,6 +126,7 @@ Used to populate the Strategy Builder and as the baseline for comparison.
       "actual_finish_position": 1,
       "actual_position_text": "1",
       "actual_status": "Finished",
+      "finish_status": "classified",
       "actual_laps_completed": 53,
       "actual_finish_time_seconds": 4480.727
     }
@@ -134,6 +148,12 @@ Used to populate the Strategy Builder and as the baseline for comparison.
 - `free_change_laps` — the lap before each red flag, which is where Jolpica books the
   field's red-flag tyre change (Italy 2026 `[3]`, Mexico City 2026 `[45]`). A simulated
   stop on a free-change lap or a red-flag lap costs nothing.
+- `conditions` and `simulatable` — as in the race list.
+- `finish_status` — how the driver's race ended, one of `"classified"` (a numeric
+  `actual_position_text`, which includes a car that retired late but was still
+  classified), `"retired"` (`R`, `N`), `"disqualified"` (status `Disqualified`, or `D`/`E`)
+  or `"did_not_start"` (status `Did not start`/`Withdrew`, or `W`/`F`). A lap-1 retirement
+  with 0 laps is `"retired"`, not `"did_not_start"`.
 - `total_laps` is derived — Jolpica has no such field. Use the winner's `Results[].laps`
   (equivalently `max(Results[].laps)`).
 - `actual_finish_time_seconds` is `Time.millis / 1000`, and is `null` for any driver with
@@ -197,8 +217,11 @@ Runs the Monte Carlo simulation for a hypothetical strategy against a race's bas
 }
 ```
 
-`num_simulations` is optional (default 500) and must be between 1 and 5000 inclusive;
-anything outside that range is rejected with FastAPI's standard 422 validation error.
+`num_simulations` is optional (default 500; the Pit Wall sends 500) and must be between 1
+and 1000 inclusive; anything outside that range is rejected with FastAPI's standard 422
+validation error. `strategy` holds at most 10 stops (more is a 400, below). A request body
+over 32 KB is refused with **413** `{"detail": "Request body too large."}` before it is
+parsed, by `Content-Length` or as a chunked body streams in.
 
 **Compound note.** `compound_in` is **user input only** — it's what the user picks on the
 timeline UI, not something we can read back from Jolpica. Because the real stint compounds
@@ -220,6 +243,7 @@ where the number came from.
   "season": 2024,
   "round": 16,
   "driver_id": "leclerc",
+  "finish_status": "classified",
   "baseline_time_seconds": 4480.727,
   "simulated": {
     "mean_time_seconds": 4476.5,
@@ -228,7 +252,7 @@ where the number came from.
     "p90_time_seconds": 4483.1,
     "neutralized_laps": [],
     "stops_under_neutralization": 0,
-    "delta_vs_actual_seconds": -4.2,
+    "delta_vs_actual_seconds": -4.5,
     "delta_vs_control_seconds": -3.1,
     "control": {
       "median_time_seconds": 4479.3,
@@ -239,7 +263,8 @@ where the number came from.
       "median_seconds": -3.0,
       "p10_seconds": -9.4,
       "p90_seconds": 2.8,
-      "faster_share": 0.71
+      "faster_share": 0.71,
+      "slower_share": 0.29
     },
     "finish_position_distribution": {
       "1": 412,
@@ -283,30 +308,56 @@ where the number came from.
   since red-flag laps are neutralised too. Through a red flag, `lap_by_lap` follows the
   real times of the position the driver held going in, up to the end of the neutralised
   block around it (Step 5b), so the red-flag lap's time includes the stoppage.
-- `delta_vs_actual_seconds` — mean simulated time minus the recorded finish time. Includes
-  the model's own bias for this driver and race (see simulation-logic.md Step 6).
+- `finish_status` — the driver's, as in race detail. `baseline_time_seconds` and
+  `delta_vs_actual_seconds` are `null` unless the driver has a recorded finish time.
+- `delta_vs_actual_seconds` — `median_time_seconds` minus the recorded finish time (the
+  median, the same statistic as the headline time). Includes the model's own bias for this
+  driver and race (see simulation-logic.md Step 6).
 - `control` — the driver's **actual** stop laps, all on medium, run through the same model
-  with the same `num_simulations` and the same random seed. Median and P10/P90 of total
+  with the same `num_simulations` and the same random draws. Median and P10/P90 of total
   race time.
 - `delta_vs_control_seconds` — `median_time_seconds − control.median_time_seconds`. Two
   model runs share the model's bias, so it cancels here; this is the number that measures
   what the strategy change did. Submitting the real stop laps on medium returns exactly 0.
+  "The real stop laps" are the control's: race detail's `actual_pit_stops` laps with a
+  lapped car's untimed red-flag change (booked two laps before the flag) moved to the lap
+  before the flag, as the Pit Wall seeds them. Sending the raw booked lap as an extra stop
+  (Mexico City 2026, Lawson: 11, 42, 44, 45) is a different strategy and is not 0.
 - `paired` — run *i* of the strategy minus run *i* of the control, over all
-  `num_simulations` runs (both sides share a seed, so run *i* has the same draws up to the
-  first changed stop). `median_seconds` and `p10_seconds` / `p90_seconds` of that per-run
-  difference, and `faster_share`: the fraction of runs (0..1) where the strategy's total
-  time was **strictly** lower than the control's. Submitting the real stop laps on medium
-  gives identical runs: every difference is 0 and `faster_share` is `0`, not 0.5 — a tie
-  is not a win. `paired.median_seconds` is close to `delta_vs_control_seconds` but not
+  `num_simulations` runs. The pairing is exact: run *i* of both sides uses the same random
+  draws (tyre-wear slope, pace offset, per-lap scatter, and the stop cost on every lap), so
+  the difference is the strategy's effect under the same luck. `median_seconds` and `p10_seconds` / `p90_seconds` of that per-run
+  difference, `faster_share`: the fraction of runs (0..1) where the strategy's total
+  time was **strictly** lower than the control's, and `slower_share`: the fraction (0..1)
+  where it was **strictly** higher. Ties are the rest, `1 − faster_share − slower_share`.
+  Submitting the real stop laps on medium gives identical runs: every difference is 0 and
+  both shares are `0`, not 0.5 — a tie is neither a win nor a loss. `paired.median_seconds` is close to `delta_vs_control_seconds` but not
   equal (median of differences vs. difference of medians).
 - **Deterministic.** The seed is derived from the request — `season`, `round`,
   `driver_id`, the strategy (sorted by lap) and `num_simulations` — via SHA-256, so the
   same request always returns byte-identical JSON, across server restarts too. Reordering
   the stops in the list doesn't change the result; changing anything else re-rolls it.
-- `finish_position_distribution` — how many of the `num_simulations` runs ended in each position.
+- `finish_position_distribution` — how many of the `num_simulations` runs ended in each
+  position. Anchored to the official classification (simulation-logic.md Step 4b): run
+  *i*'s position is the real one, moved past the same-lap rivals that the driver's real
+  time plus (run *i* − control run *i*) beats or loses to. So it agrees with `paired`:
+  the real stops on medium give the real position in every run, and a run at or behind
+  its control never finishes ahead of it. A disqualified driver gets their classified
+  position in every run. A retirement (no finish time) is anchored the same way on the
+  last lap they ran: their recorded **running** position there, moved past the rivals'
+  recorded cumulative times on that lap. So for a retirement the distribution is where
+  they were running when their race ended, not their classified result (Verstappen,
+  Australia 2024: P2 on lap 3, classified R/19); read it with `finish_status`.
 - `lap_by_lap` — track position and lap time per lap for both strategies, used to draw the
-  Compare view chart (median run, not all 500). `actual_position` comes from
-  `Laps[].Timings[].position`. `hypothetical_lap_time_seconds` is the median run's lap
+  Compare view chart. One run, not all 500: the one with the median paired difference
+  (ties by total time, so the real stops on medium show the median-time run), so the
+  chart's end agrees with the verdict. `actual_position` comes from
+  `Laps[].Timings[].position`, except on a classified driver's last lap, where it is the
+  official finish position (so a penalty shows on the chart). From the first changed lap
+  on, `hypothetical_position` is anchored the same way: the real position on that lap,
+  moved by what the run had gained or lost on its matching control run by then. The real
+  stops on medium return `hypothetical_position == actual_position` on every lap.
+  `hypothetical_lap_time_seconds` is that run's lap
   time with any pit-stop cost on that lap included; it equals `actual_lap_time_seconds`
   before the first changed lap and on replayed neutralised laps that were clean for the
   driver. `actual_lap_time_seconds` is the recorded `lap_time_seconds`. Both nullable;
@@ -338,7 +389,22 @@ folded into the tier, because it can be `true` at tier 1: the fit is the driver'
 just came back flatter than any tire behaves ("at least 0.029 s/lap — Norris's own laps
 fit flatter than that, which we don't believe").
 
-**Response 400** — invalid strategy (pit lap outside race length, unknown compound).
+**Response 400** — the strategy can't be simulated, with a message in `detail`:
+
+- more than 10 stops;
+- an unknown `compound_in`;
+- a pit lap outside the race (`1..total_laps`);
+- two stops on the same lap;
+- a stop on the race's final lap (`total_laps`), which can't change the result;
+- a stop after the driver's last lap (a retirement, or the last lap with timing data). A
+  stop on that last lap itself is allowed;
+- the driver has no lap data cached (no timing, e.g. a lap-1 retirement with 0 laps), or
+  no usable green-flag laps to model their pace from.
+
+No real stop in the cache (1047 across 30 races) and no free-change or red-flag lap for a
+driver still running at the flag is rejected by these rules.
+
+**Response 413** — request body over 32 KB.
 
 **Response 404** — race or driver not found.
 

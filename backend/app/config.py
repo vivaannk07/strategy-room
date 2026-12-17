@@ -39,3 +39,8 @@ def allow_live_ingest() -> bool:
     Not cached, so a test can flip the env var. scripts/ingest_race.py ignores it.
     """
     return os.getenv("ALLOW_LIVE_INGEST", "false").strip().lower() in ("1", "true", "yes")
+
+
+def cors_origins() -> list[str]:
+    """Extra allowed origins from CORS_ORIGINS (comma-separated), e.g. the deployed frontend."""
+    return [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]

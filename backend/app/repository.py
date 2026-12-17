@@ -10,36 +10,52 @@ cast to `float` here so the response models never see a Decimal.
 
 from __future__ import annotations
 
-from collections import defaultdict
+import threading
+import time
+from collections import OrderedDict, defaultdict
 from functools import cached_property
 from statistics import median
+from typing import Callable, TypeVar
 
 import psycopg
 
-from app.db import connect
+from app.db import run
 from app.ingest import ingest_race
 from app.jolpica import RaceNotFoundError
 from app.pace_model import (
+    CONDITIONS_MIXED,
     MODEL_VERSION,
     RacePaceModel,
     StintFit,
     compute_pace_model,
     detect_red_flag_laps,
 )
-from app.schemas import DriverLap, PitStop, RaceDetail, RaceDriver, RaceSummary
+from app.schemas import (
+    DriverLap,
+    FinishStatus,
+    PitStop,
+    RaceDetail,
+    RaceDriver,
+    RaceSummary,
+)
 
 __all__ = [
     "RaceNotFoundError",
     "RaceBaseline",
     "circuit_dry_reference",
+    "clear_cache",
     "ensure_cached",
+    "finish_status",
     "ensure_pace_model",
     "list_race_summaries",
     "load_driver_laps",
     "load_pace_model",
     "load_race_baseline",
     "load_race_detail",
+    "race_baseline",
+    "race_detail",
     "race_is_cached",
+    "race_summaries",
     "store_pace_model",
 ]
 
@@ -47,6 +63,96 @@ __all__ = [
 def _f(value) -> float | None:
     """Decimal/None -> float/None."""
     return None if value is None else float(value)
+
+
+def finish_status(status: str | None, position_text: str | None) -> FinishStatus:
+    """How a driver's race ended. A numeric position text is a classification (a car can
+    retire late and still be classified); D/E is a disqualification, W/F a non-starter."""
+    status, text = status or "", position_text or ""
+    if status == "Disqualified" or text in ("D", "E"):
+        return "disqualified"
+    if status in ("Did not start", "Withdrew") or text in ("W", "F"):
+        return "did_not_start"
+    return "classified" if text.isdigit() else "retired"
+
+
+# ---------------------------------------------------------------------------
+# In-process read cache
+# ---------------------------------------------------------------------------
+
+T = TypeVar("T")
+
+CACHE_MAX_ENTRIES = 64
+CACHE_TTL_SECONDS = 15 * 60
+
+
+class _TTLCache:
+    """A small thread-safe LRU with a TTL, for reads that only change on ingest or refit.
+
+    `clear` bumps a generation, so a load that started before it can't store its
+    pre-change result afterwards. Misses (None) aren't stored.
+    """
+
+    def __init__(self, max_entries: int, ttl: float) -> None:
+        self.max_entries, self.ttl = max_entries, ttl
+        self._data: OrderedDict[tuple, tuple[float, object]] = OrderedDict()
+        self._lock = threading.Lock()
+        self._generation = 0
+
+    def get(self, key: tuple, load: Callable[[], T]) -> T:
+        with self._lock:
+            hit = self._data.get(key)
+            if hit is not None and hit[0] > time.monotonic():
+                self._data.move_to_end(key)
+                return hit[1]  # type: ignore[return-value]
+            generation = self._generation
+        value = load()
+        with self._lock:
+            if value is not None and generation == self._generation:
+                self._data[key] = (time.monotonic() + self.ttl, value)
+                self._data.move_to_end(key)
+                while len(self._data) > self.max_entries:
+                    self._data.popitem(last=False)
+        return value
+
+    def clear(self) -> None:
+        with self._lock:
+            self._data.clear()
+            self._generation += 1
+
+
+# ponytail: per-process cache. A refit or ingest from another process (the scripts)
+# shows up when the 15-minute TTL runs out; restart the API to see it sooner.
+_cache = _TTLCache(CACHE_MAX_ENTRIES, CACHE_TTL_SECONDS)
+
+
+def clear_cache() -> None:
+    """Drop every cached read. Called after an in-process ingest or refit."""
+    _cache.clear()
+
+
+def race_summaries(season: int | None, limit: int) -> list[RaceSummary]:
+    # The whole list per season, sliced, so `limit` values can't crowd the cache.
+    races = _cache.get(
+        ("summaries", MODEL_VERSION, season),
+        lambda: run(list_race_summaries, season, None),
+    )
+    return races[:limit]
+
+
+def race_detail(season: int, round_: int) -> RaceDetail | None:
+    return _cache.get(
+        ("detail", MODEL_VERSION, season, round_),
+        lambda: run(load_race_detail, season, round_),
+    )
+
+
+def race_baseline(season: int, round_: int) -> RaceBaseline | None:
+    """The simulation inputs for one race. Read-only: shared between requests."""
+    return _cache.get(
+        ("baseline", MODEL_VERSION, season, round_),
+        lambda: run(load_race_baseline, season, round_),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -71,10 +177,10 @@ def ensure_cached(season: int, round_: int) -> None:
     Synchronous and potentially slow (a cold race is a dozen-odd Jolpica requests), so
     callers on the request path must push it to a worker thread - see `app/db.py`.
     """
-    with connect() as conn:
-        if race_is_cached(conn, season, round_):
-            return
+    if run(race_is_cached, season, round_):
+        return
     ingest_race(season, round_)
+    clear_cache()
     # The pace model is fitted across every driver in the race at once, so it can only
     # be derived once all three Jolpica fetches have landed - i.e. here, not inside
     # `ingest_race`.
@@ -87,16 +193,19 @@ def ensure_cached(season: int, round_: int) -> None:
 
 
 def list_race_summaries(
-    conn: psycopg.Connection, season: int | None, limit: int
+    conn: psycopg.Connection, season: int | None, limit: int | None
 ) -> list[RaceSummary]:
-    """Cached races, most recent first. Reads only - the cache is filled one race at a time."""
+    """Cached races, most recent first; `limit` None for all. Reads only."""
     with conn.cursor() as cur:
         cur.execute(
             """
-            SELECT season, round, race_name, circuit_id, circuit_name, date
-            FROM races
-            WHERE (%s::integer IS NULL OR season = %s)
-            ORDER BY season DESC, round DESC
+            SELECT ra.season, ra.round, ra.race_name, ra.circuit_id, ra.circuit_name,
+                   ra.date, m.conditions
+            FROM races ra
+            LEFT JOIN race_pace_models m
+              ON m.race_season = ra.season AND m.race_round = ra.round
+            WHERE (%s::integer IS NULL OR ra.season = %s)
+            ORDER BY ra.season DESC, ra.round DESC
             LIMIT %s
             """,
             (season, season, limit),
@@ -111,6 +220,8 @@ def list_race_summaries(
             circuit_id=row[3],
             circuit_name=row[4],
             date=row[5],
+            conditions=row[6],
+            simulatable=row[6] != CONDITIONS_MIXED,
         )
         for row in rows
     ]
@@ -213,6 +324,7 @@ def load_race_detail(conn: psycopg.Connection, season: int, round_: int) -> Race
                 actual_finish_position=position,
                 actual_position_text=position_text,
                 actual_status=status or "",
+                finish_status=finish_status(status, position_text),
                 actual_laps_completed=laps_completed or 0,
                 # null for any driver with no Time object upstream (retirements).
                 actual_finish_time_seconds=(
@@ -223,7 +335,8 @@ def load_race_detail(conn: psycopg.Connection, season: int, round_: int) -> Race
 
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT neutralized_laps, green_reference_pace_seconds FROM race_pace_models "
+            "SELECT neutralized_laps, green_reference_pace_seconds, conditions "
+            "FROM race_pace_models "
             "WHERE race_season = %s AND race_round = %s",
             (season, round_),
         )
@@ -250,6 +363,8 @@ def load_race_detail(conn: psycopg.Connection, season: int, round_: int) -> Race
         circuit_id=rows[0][3],
         circuit_name=rows[0][4],
         date=rows[0][5],
+        conditions=fitted[2] if fitted else None,
+        simulatable=not fitted or fitted[2] != CONDITIONS_MIXED,
         total_laps=total_laps,
         drivers=drivers,
         neutralized_laps=list(fitted[0] or []) if fitted else [],
@@ -327,6 +442,9 @@ class RaceBaseline:
         constructors: dict[str, str] | None = None,
         pace_model: RacePaceModel | None = None,
         untimed_pit_laps: dict[str, set[int]] | None = None,
+        finish_positions: dict[str, int] | None = None,
+        statuses: dict[str, str] | None = None,
+        position_texts: dict[str, str] | None = None,
     ) -> None:
         self.season = season
         self.round = round_
@@ -341,6 +459,11 @@ class RaceBaseline:
         self.untimed_pit_laps = untimed_pit_laps or {}
         self.laps_completed = laps_completed
         self.finish_time_ms = finish_time_ms
+        # The official classification and result status: what finish positions are
+        # anchored to (simulation-logic.md Step 4b).
+        self.finish_positions = finish_positions or {}
+        self.statuses = statuses or {}
+        self.position_texts = position_texts or {}
         # Constructor is what the tier-2 fallback resolves a team-mate through.
         self.constructors = constructors or {}
         # None means the fit has never been computed for this race, which the engine
@@ -381,6 +504,9 @@ class RaceBaseline:
         """The driver's recorded stops that cost pit-lane time."""
         return self.stop_laps(driver_id) - self.free_stop_laps
 
+    def finish_status(self, driver_id: str) -> FinishStatus:
+        return finish_status(self.statuses.get(driver_id), self.position_texts.get(driver_id))
+
     def has_driver(self, driver_id: str) -> bool:
         return driver_id in self.laps_completed
 
@@ -410,7 +536,8 @@ def load_race_baseline(conn: psycopg.Connection, season: int, round_: int) -> Ra
 
         cur.execute(
             """
-            SELECT driver_id, laps_completed, finish_time_ms, constructor_id
+            SELECT driver_id, laps_completed, finish_time_ms, constructor_id, position, status,
+                   position_text
             FROM race_results
             WHERE race_season = %s AND race_round = %s
             """,
@@ -419,10 +546,16 @@ def load_race_baseline(conn: psycopg.Connection, season: int, round_: int) -> Ra
         laps_completed: dict[str, int] = {}
         finish_time_ms: dict[str, int | None] = {}
         constructors: dict[str, str] = {}
-        for driver_id, completed, millis, constructor_id in cur.fetchall():
+        finish_positions: dict[str, int] = {}
+        statuses: dict[str, str] = {}
+        position_texts: dict[str, str] = {}
+        for driver_id, completed, millis, constructor_id, position, status, text in cur.fetchall():
             laps_completed[driver_id] = completed or 0
             finish_time_ms[driver_id] = millis
             constructors[driver_id] = constructor_id
+            finish_positions[driver_id] = position
+            statuses[driver_id] = status or ""
+            position_texts[driver_id] = text or ""
 
         cur.execute(
             """
@@ -479,6 +612,9 @@ def load_race_baseline(conn: psycopg.Connection, season: int, round_: int) -> Ra
         finish_time_ms=finish_time_ms,
         constructors=constructors,
         pace_model=load_pace_model(conn, season, round_),
+        finish_positions=finish_positions,
+        statuses=statuses,
+        position_texts=position_texts,
     )
 
 
@@ -671,24 +807,33 @@ def ensure_pace_model(season: int, round_: int) -> RacePaceModel | None:
 
     Returns the model in force afterwards, or None if the race isn't cached at all.
     Synchronous like everything else here - call it from a worker thread on request paths.
+    Clears the read cache after a refit has committed.
     """
-    with connect() as conn:
-        existing = load_pace_model(conn, season, round_)
-        if existing is not None and existing.model_version >= MODEL_VERSION:
-            return existing
+    model, refitted = run(_fit_if_stale, season, round_)
+    if refitted:
+        clear_cache()
+    return model
 
-        baseline = load_race_baseline(conn, season, round_)
-        if baseline is None:
-            return None
 
-        model = compute_pace_model(
-            season=season,
-            round_=round_,
-            lap_times=baseline.lap_times,
-            pit_laps=baseline.pit_laps,
-            laps_completed=baseline.laps_completed,
-            total_laps=baseline.total_laps,
-            circuit_reference_pace=circuit_dry_reference(conn, season, round_),
-        )
-        store_pace_model(conn, model)
-        return model
+def _fit_if_stale(
+    conn: psycopg.Connection, season: int, round_: int
+) -> tuple[RacePaceModel | None, bool]:
+    existing = load_pace_model(conn, season, round_)
+    if existing is not None and existing.model_version >= MODEL_VERSION:
+        return existing, False
+
+    baseline = load_race_baseline(conn, season, round_)
+    if baseline is None:
+        return None, False
+
+    model = compute_pace_model(
+        season=season,
+        round_=round_,
+        lap_times=baseline.lap_times,
+        pit_laps=baseline.pit_laps,
+        laps_completed=baseline.laps_completed,
+        total_laps=baseline.total_laps,
+        circuit_reference_pace=circuit_dry_reference(conn, season, round_),
+    )
+    store_pace_model(conn, model)
+    return model, True
